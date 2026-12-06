@@ -5,6 +5,7 @@ import {
   DEFAULT_QUALITY, initialPick, resolveExact, sanitizeQuality, type ExactPick,
 } from "../quality";
 import type { Quality, Video, VideoFormats } from "../types";
+import { useScrollLock } from "./useScrollLock";
 
 /** Several videos downloaded one way: a playlist's ticked parts. */
 export interface Batch {
@@ -57,6 +58,7 @@ function settingsQuality(): Promise<Quality> {
  * on every part as its override.
  */
 export default function CustomDownloadDialog(props: Props) {
+  useScrollLock();
   const { onClose } = props;
   const batch = props.batch ?? null;
   const video = props.video ?? null;

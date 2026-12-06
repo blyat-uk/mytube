@@ -2783,8 +2783,11 @@ label.field-label { display: block; }
    alone cannot promise that: a backdrop with nothing to scroll is skipped, and
    WebKit (macOS, Linux) hands the wheel on to the box the dialog is rendered
    inside -- `.content`, for every dialog a view opens -- not the one it is
-   painted over. The gutter stays, so the cards behind do not reflow. */
-.app:has(.modal-backdrop) .content { overflow: hidden; scrollbar-gutter: stable; }
+   painted over. The gutter stays, so the cards behind do not reflow.
+   `modal-open` is set by `useScrollLock`, not matched with
+   `.app:has(.modal-backdrop)`: WebKit missed that `:has()` going false when a
+   press on the Add dialog's backdrop closed it, and the feed stayed frozen. */
+html.modal-open .content { overflow: hidden; scrollbar-gutter: stable; }
 @keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
 
 .modal {
@@ -3286,7 +3289,12 @@ label.field-label { display: block; }
   transition: margin-top var(--fold-time) var(--fold-ease), opacity 200ms ease;
 }
 .add-subs.is-folded .add-subs-body { height: 0; margin-top: 0; opacity: 0; }
+/* Positioned, so the rows' `.sr-only` words (absolute, each where its row
+   is) scroll and clip with the list. Unpositioned, their containing block was
+   the backdrop, which neither the list's overflow nor the folded body's clips:
+   forty channels made the backdrop scroll ~1200px, and the dialog with it. */
 .add-subs-list {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   margin: 0;

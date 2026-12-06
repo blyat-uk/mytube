@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { ImportProgress, TakeoutRow } from "../types";
+import { useScrollLock } from "./useScrollLock";
 
 interface Props {
   rows: TakeoutRow[];
@@ -15,6 +16,7 @@ interface Props {
  * to all 300 sight unseen.
  */
 export default function TakeoutDialog({ rows, importing, onImport, onCancel }: Props) {
+  useScrollLock();
   const importable = useMemo(() => rows.filter((r) => !r.alreadySubscribed), [rows]);
   const [picked, setPicked] = useState<Set<string>>(
     () => new Set(importable.map((r) => r.channelId)),

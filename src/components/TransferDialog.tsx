@@ -4,6 +4,7 @@ import { IconClose } from "./Icons";
 import { useTransferProgress } from "../events";
 import { formatDate } from "../format";
 import type { ArchiveSummary, ImportMode, TransferProgress } from "../types";
+import { useScrollLock } from "./useScrollLock";
 
 interface Props {
   summary: ArchiveSummary;
@@ -42,6 +43,7 @@ function removalPhrase(channels: number, videos: number): string {
  * still free.
  */
 export default function TransferDialog({ summary, importing, onImport, onCancel }: Props) {
+  useScrollLock();
   const [picked, setPicked] = useState<Set<string>>(
     () => new Set(summary.channels.map((c) => c.channelId)),
   );

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useScrollLock } from "./useScrollLock";
 
 export interface ConfirmChoice {
   label: string;
@@ -20,6 +21,7 @@ interface Props {
  * destructive option can sit beside a safe one and be labelled for what it does.
  */
 export default function ConfirmDialog({ title, body, choices, onChoose, onCancel }: Props) {
+  useScrollLock();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCancel();

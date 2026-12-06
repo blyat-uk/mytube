@@ -16,6 +16,7 @@ import { usePending } from "../pending";
 import type {
   AddKind, AddPreview, Channel, ChannelStats, PlaylistPreview, RecSort, TakeoutRow, Video,
 } from "../types";
+import { useScrollLock } from "./useScrollLock";
 
 interface Props {
   open: boolean;
@@ -71,6 +72,7 @@ export default function AddChannelDialog({
   recsFolded, onRecsFolded, recsSort, onRecsSort,
 }: Props) {
   const toast = useToast();
+  useScrollLock(isOpen);
   const [input, setInput] = useState("");
   const [look, setLook] = useState<Look>({ phase: "empty" });
   // Bumped to read the same input again: after a custom download was backed
