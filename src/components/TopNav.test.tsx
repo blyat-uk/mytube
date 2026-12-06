@@ -1198,6 +1198,29 @@ describe("saved views", () => {
     expect(changed().map((v) => v.id)).toEqual(["v1"]);
   });
 
+  it("gives a view saved without a search the one in the box, on its own filters too", () => {
+    const p = renderNav({ savedViews: views, ...showingLong, search: "(money|cash)" });
+    openSide();
+    // Showing, since a view without a search sets none -- but that search is
+    // still to be kept, so Save is not off and Update takes it.
+    expect((sidebar().getByRole("button", { name: "Save these filters as a view" }) as HTMLButtonElement).disabled)
+      .toBe(false);
+    fireEvent.click(sidebar().getByRole("button", { name: "More for Long shows" }));
+    fireEvent.click(sidebar().getByRole("menuitem", { name: "Update to these filters and search" }));
+    const saved = (p.onSavedViews as ReturnType<typeof vi.fn>).mock.lastCall![0] as SavedView[];
+    expect(saved[0]).toMatchObject({ id: "v1", search: "(money|cash)", filters: LONG.filters });
+  });
+
+  it("keeps a view's search when it is updated with the search box empty", () => {
+    const money: SavedView = { ...READY, search: "(money|cash)" };
+    const p = renderNav({ savedViews: [LONG, money], grouped: true, sort: "oldest" });
+    openSide();
+    fireEvent.click(sidebar().getByRole("button", { name: "More for Ready on disk" }));
+    fireEvent.click(sidebar().getByRole("menuitem", { name: "Update to these filters" }));
+    const saved = (p.onSavedViews as ReturnType<typeof vi.fn>).mock.lastCall![0] as SavedView[];
+    expect(saved[1]).toMatchObject({ search: "(money|cash)", filters: { sort: "oldest" } });
+  });
+
   it("stars a view into the bar and takes the star away", () => {
     const p = renderNav({ savedViews: views });
     openSide();

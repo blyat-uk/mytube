@@ -35,7 +35,11 @@ export default function SavedViews(p: Props) {
   const [name, setName] = useState("");
   const [withSearch, setWithSearch] = useState(false);
   const search = p.search.trim();
-  const showing = p.views.some((v) => viewIsShowing(v, p.current, p.search));
+  /** A search in the box that this view does not set: Update takes it too, and
+   *  it is what is left to save. A view saved without "Include the search" lit
+   *  up whatever was typed, so before this nothing could give it one. */
+  const newSearch = (v: SavedView) => search !== "" && v.search !== search;
+  const showing = p.views.some((v) => viewIsShowing(v, p.current, p.search) && !newSearch(v));
 
   // A press outside the open menu closes it.
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -77,6 +81,7 @@ export default function SavedViews(p: Props) {
       )}
       {p.views.map((v) => {
         const on = viewIsShowing(v, p.current, p.search);
+        const takesSearch = newSearch(v);
         const words = describeFilters(v.filters, p.channelsLabel(v.filters), v.search).join(" · ");
         return (
           <div key={v.id} className={`view-row${on ? " is-on" : ""}`}>
@@ -139,13 +144,16 @@ export default function SavedViews(p: Props) {
                   <button
                     type="button"
                     role="menuitem"
-                    disabled={on}
+                    disabled={on && !takesSearch}
                     onClick={() => {
-                      change(v.id, (x) => ({ ...x, filters: p.current }));
+                      // An empty box keeps the view's search: Update never wipes one.
+                      change(v.id, (x) => ({ ...x, filters: p.current, search: takesSearch ? search : x.search }));
                       setMenu(null);
                     }}
                   >
-                    <IconCheck />{on ? "Already these filters" : "Update to these filters"}
+                    <IconCheck />
+                    {takesSearch ? "Update to these filters and search"
+                      : on ? "Already these filters" : "Update to these filters"}
                   </button>
                   <button
                     type="button"
