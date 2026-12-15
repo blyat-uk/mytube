@@ -601,8 +601,7 @@ describe("the length filter and the channels left out", () => {
     });
 
     fireEvent.click(button("Length: 5h+ · 5+ parts"));
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Total length, at least" }))
-      .getByRole("radio", { name: "10h+" }));
+    fireEvent.change(screen.getByRole("slider", { name: "Total length, at least" }), { target: { value: "11" } });
     await waitFor(() => expect(saveViewState).toHaveBeenCalledTimes(1));
     expect(saveViewState).toHaveBeenCalledWith(defaultView({
       grouped: true, min_length: 36000, min_parts: 5, channel_ids: ["UC2"], channels_except: true,

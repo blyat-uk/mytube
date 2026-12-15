@@ -110,10 +110,22 @@ export const sortsFor = (grouped: boolean) => SORTS.filter((s) => s.value !== "p
 /**
  * The Length filter's steps. Both rows ask for "at least": nobody hunts for the
  * shortest thing, and what Length is for is finding the well-developed shows,
- * long and in many parts. A series counts as all its parts added up.
+ * long and in many parts. A series counts as all its parts added up. Total
+ * length is a slider, so it has room for every hour up to 10h, its top (the
+ * user's pick); the old steps (1h, 2h, 5h, 10h) are all still stops, so saved
+ * views land on one.
  */
-export const LENGTH_STEPS: readonly number[] = [0, 3600, 7200, 18000, 36000];
+export const LENGTH_STEPS: readonly number[] = [
+  0, 1800, 3600, 7200, 10800, 14400, 18000, 21600, 25200, 28800, 32400, 36000,
+];
 export const PARTS_STEPS: readonly number[] = [0, 2, 5, 10, 20];
+
+/** The slider stop a length sits at: the highest step not above it, so a
+ *  hand-written 1h 30m shows at 1h, and 20h at 10h, and is not rewritten until
+ *  moved. */
+export function lengthStepIndex(secs: number): number {
+  return Math.max(LENGTH_STEPS.filter((s) => s <= secs).length - 1, 0);
+}
 
 /** A length step in words: "5h", or "Any" for 0. */
 export function lengthWord(secs: number): string {

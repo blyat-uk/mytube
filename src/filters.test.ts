@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   activeFilterCount, activeFilters, DEFAULT_FILTERS, DEFAULT_STARRED, describeFilters, lengthLabel,
-  lengthWord, normalizeStarred, normalizeViewFilters, normalizeViews, QUICK_ORDER, sameFilters,
+  lengthStepIndex, lengthWord, LENGTH_STEPS, normalizeStarred, normalizeViewFilters, normalizeViews, QUICK_ORDER, sameFilters,
   sortsFor, toggleStar, TOGGLES, viewIsShowing,
 } from "./filters";
 import type { SavedView } from "./types";
@@ -76,6 +76,21 @@ describe("activeFilters", () => {
   it("counts a length as one filter, the parts count with it", () => {
     expect(activeFilters({ ...NONE, minLength: 3600 })).toEqual(["length"]);
     expect(activeFilters({ ...NONE, grouped: true, minLength: 3600, minParts: 5 })).toEqual(["length"]);
+  });
+});
+
+describe("the total length slider's stops", () => {
+  it("runs from Any through 30m, then every hour up to 10h", () => {
+    expect(LENGTH_STEPS.map(lengthWord)).toEqual(
+      ["Any", "30m", "1h", "2h", "3h", "4h", "5h", "6h", "7h", "8h", "9h", "10h"]);
+  });
+
+  it("puts a length on the highest stop not above it", () => {
+    expect(lengthStepIndex(0)).toBe(0);
+    expect(lengthStepIndex(18000)).toBe(LENGTH_STEPS.indexOf(18000));
+    expect(lengthStepIndex(5400)).toBe(LENGTH_STEPS.indexOf(3600));
+    expect(lengthStepIndex(72000)).toBe(LENGTH_STEPS.length - 1);
+    expect(lengthStepIndex(-5)).toBe(0);
   });
 });
 

@@ -4,6 +4,7 @@ import { useState, type ComponentProps } from "react";
 import TopNav, { type Tab } from "./TopNav";
 import type { SeriesActions } from "./SubscriptionsView";
 import { EVERY_CHANNEL } from "../channelPick";
+import { LENGTH_STEPS } from "../filters";
 import type { Channel, QuickFilter, SavedView } from "../types";
 
 const CHANNELS: Channel[] = [
@@ -588,10 +589,18 @@ describe("the length filter", () => {
   it("opens both rows and sets each, at least never at most", () => {
     const p = renderNav({ grouped: true });
     const pop = openLength();
-    const total = within(within(pop).getByRole("radiogroup", { name: "Total length, at least" }));
-    expect(total.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Any", "1h+", "2h+", "5h+", "10h+"]);
-    fireEvent.click(total.getByRole("radio", { name: "5h+" }));
+    const total = within(pop).getByRole("slider", { name: "Total length, at least" });
+    expect(total.getAttribute("aria-valuetext")).toBe("Any length");
+    // The head follows the thumb; the filter is set on letting go.
+    fireEvent.input(total, { target: { value: String(LENGTH_STEPS.indexOf(18000)) } });
+    expect(within(pop).getByText("5h")).toBeDefined();
+    expect(total.getAttribute("aria-valuetext")).toBe("5h or longer");
+    expect(p.onMinLength).not.toHaveBeenCalled();
+    fireEvent.pointerUp(total);
     expect(p.onMinLength).toHaveBeenLastCalledWith(18000);
+    // Releasing again without moving sets nothing more.
+    fireEvent.blur(total);
+    expect(p.onMinLength).toHaveBeenCalledTimes(1);
     const parts = within(within(pop).getByRole("radiogroup", { name: "Parts, at least" }));
     expect(parts.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Any", "2+", "5+", "10+", "20+"]);
     fireEvent.click(parts.getByRole("radio", { name: "10+" }));
@@ -950,8 +959,8 @@ describe("the All filters sidebar", () => {
     expect(p.onSort).toHaveBeenCalledWith("length");
     fireEvent.click(side().getByRole("button", { name: "Chills Narrated" }));
     expect(p.onChannelPick).toHaveBeenCalledWith({ ids: ["UC1"], except: true });
-    fireEvent.click(within(side().getByRole("radiogroup", { name: "Total length, at least" }))
-      .getByRole("radio", { name: "2h+" }));
+    fireEvent.change(side().getByRole("slider", { name: "Total length, at least" }),
+      { target: { value: String(LENGTH_STEPS.indexOf(7200)) } });
     expect(p.onMinLength).toHaveBeenCalledWith(7200);
     expect(sidebar()).not.toBeNull();
   });
