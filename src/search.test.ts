@@ -52,6 +52,17 @@ describe("parseSearch, as search.rs reads a query", () => {
     expect(shows(["a video", "Alpha Channel"])).toBe(false);
     expect(parseSearch("   ")(["a", "b"])).toBe(true);
   });
+
+  it("matches the video id only whole and exactly", () => {
+    const id = "dQw4w9WgXcQ";
+    expect(parseSearch(id)(["a title"], id)).toBe(true);
+    expect(parseSearch(`"${id}"`)(["a title"], id)).toBe(true);
+    expect(parseSearch(`-${id}`)(["a title"], id)).toBe(false);
+    expect(parseSearch(`-${id}`)(["a title"], "other")).toBe(true);
+    expect(parseSearch("dQw4")(["a title"], id)).toBe(false);
+    expect(parseSearch("dqw4w9wgxcq")(["a title"], id)).toBe(false);
+    expect(parseSearch(`${id} nope`)(["a title"], id)).toBe(false);
+  });
 });
 
 describe("highlighter", () => {

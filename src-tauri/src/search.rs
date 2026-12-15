@@ -21,7 +21,10 @@
 //!   match at all. Ordinary words have no such characters, so for them this
 //!   changes nothing.
 //! - A term matches the video's title or its channel's name, either one, as
-//!   the plain search always has.
+//!   the plain search always has -- or its YouTube id, but only whole and
+//!   exactly (ids are case-sensitive). A substring of an id would be noise:
+//!   eleven random characters hold a short word by chance often enough, over
+//!   a whole library, to bury the real hits.
 
 use regex::Regex;
 
@@ -33,6 +36,8 @@ pub struct Query {
 struct Term {
     exclude: bool,
     re: Regex,
+    /// The term as typed, compared whole against the video id.
+    text: String,
 }
 
 /// One whitespace-separated piece of the input, before it becomes a pattern.
@@ -47,15 +52,17 @@ impl Query {
     pub fn parse(input: &str) -> Query {
         let terms = split(input)
             .into_iter()
-            .map(|t| Term { exclude: t.exclude, re: pattern(&t.text, t.quoted) })
+            .map(|t| Term { exclude: t.exclude, re: pattern(&t.text, t.quoted), text: t.text })
             .collect();
         Query { terms }
     }
 
-    /// Whether a video with this title, on a channel of this name, is shown.
-    /// A query with no terms shows everything.
-    pub fn matches(&self, title: &str, channel: &str) -> bool {
-        self.terms.iter().all(|t| (t.re.is_match(title) || t.re.is_match(channel)) != t.exclude)
+    /// Whether a video with this title, on a channel of this name, with this
+    /// id, is shown. A query with no terms shows everything.
+    pub fn matches(&self, title: &str, channel: &str, id: &str) -> bool {
+        self.terms.iter().all(|t| {
+            (t.text == id || t.re.is_match(title) || t.re.is_match(channel)) != t.exclude
+        })
     }
 }
 
@@ -151,7 +158,7 @@ mod tests {
     /// Which of `titles` (all on a channel called "Chan") the query keeps.
     fn hits<'a>(query: &str, titles: &[&'a str]) -> Vec<&'a str> {
         let q = Query::parse(query);
-        titles.iter().copied().filter(|t| q.matches(t, "Chan")).collect()
+        titles.iter().copied().filter(|t| q.matches(t, "Chan", "dQw4w9WgXcQ")).collect()
     }
 
     #[test]
@@ -244,17 +251,30 @@ mod tests {
     #[test]
     fn a_term_may_match_the_channel_instead() {
         let q = Query::parse("alpha");
-        assert!(q.matches("anything", "Alpha Channel"));
+        assert!(q.matches("anything", "Alpha Channel", "x"));
         let q = Query::parse("video -alpha");
-        assert!(!q.matches("a video", "Alpha Channel"));
-        assert!(q.matches("a video", "Beta"));
+        assert!(!q.matches("a video", "Alpha Channel", "x"));
+        assert!(q.matches("a video", "Beta", "x"));
+    }
+
+    #[test]
+    fn a_term_matches_the_video_id_only_whole_and_exactly() {
+        let id = "dQw4w9WgXcQ";
+        assert!(Query::parse(id).matches("a title", "Chan", id));
+        assert!(Query::parse(&format!("\"{id}\"")).matches("a title", "Chan", id));
+        assert!(!Query::parse(&format!("-{id}")).matches("a title", "Chan", id));
+        assert!(Query::parse(&format!("-{id}")).matches("a title", "Chan", "other"));
+        assert!(!Query::parse("dQw4").matches("a title", "Chan", id), "no substring");
+        assert!(!Query::parse("dqw4w9wgxcq").matches("a title", "Chan", id), "ids are case-sensitive");
+        // It still has to hold beside the other terms.
+        assert!(!Query::parse(&format!("{id} nope")).matches("a title", "Chan", id));
     }
 
     #[test]
     fn an_empty_query_matches_everything() {
-        assert!(Query::parse("").matches("a", "b"));
-        assert!(Query::parse("   ").matches("a", "b"));
-        assert!(Query::parse("\"\"").matches("a", "b"));
+        assert!(Query::parse("").matches("a", "b", "c"));
+        assert!(Query::parse("   ").matches("a", "b", "c"));
+        assert!(Query::parse("\"\"").matches("a", "b", "c"));
     }
 
     #[test]

@@ -11,7 +11,8 @@
  * - Anything else is tried as a case-insensitive regex, and taken literally if
  *   it does not compile or reads as something nobody types on purpose (`C++`,
  *   `why?`). A term that is a regex also matches its own text literally.
- * - A term matches any one of the row's fields.
+ * - A term matches any one of the row's fields, or the video id -- that only
+ *   whole and exactly, as `search.rs` explains.
  */
 
 interface Token { exclude: boolean; quoted: boolean; text: string }
@@ -98,9 +99,10 @@ function pattern(text: string, quoted: boolean): RegExp {
 }
 
 /** A parsed search, ready to test rows against. Parse once, match many. */
-export function parseSearch(input: string): (fields: readonly string[]) => boolean {
-  const terms = split(input).map((t) => ({ exclude: t.exclude, re: pattern(t.text, t.quoted) }));
-  return (fields) => terms.every((t) => fields.some((f) => t.re.test(f)) !== t.exclude);
+export function parseSearch(input: string): (fields: readonly string[], id?: string) => boolean {
+  const terms = split(input).map((t) => ({ exclude: t.exclude, text: t.text, re: pattern(t.text, t.quoted) }));
+  return (fields, id) =>
+    terms.every((t) => (t.text === id || fields.some((f) => t.re.test(f))) !== t.exclude);
 }
 
 /** A stretch of text, and whether a search term matched it. */

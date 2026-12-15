@@ -655,7 +655,7 @@ END;
 
 fn now() -> i64 { chrono::Utc::now().timestamp() }
 
-/// `search_match(query, title, channel)`: the feed's search box, as a
+/// `search_match(query, title, channel, id)`: the feed's search box, as a
 /// [`search::Query`]. A function rather than LIKE because the box takes a small
 /// language of its own -- regex, exclusion, phrases -- and it stays inside the
 /// SQL so that `LIMIT`/`OFFSET` and the grouping walk still count only the rows
@@ -670,7 +670,7 @@ fn register_search(conn: &Connection) -> rusqlite::Result<()> {
     type BoxError = Box<dyn std::error::Error + Send + Sync>;
     conn.create_scalar_function(
         "search_match",
-        3,
+        4,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |ctx| {
             let query = ctx.get_or_create_aux(0, |v| -> std::result::Result<_, BoxError> {
@@ -678,7 +678,8 @@ fn register_search(conn: &Connection) -> rusqlite::Result<()> {
             })?;
             let title = ctx.get_raw(1).as_str().unwrap_or("");
             let channel = ctx.get_raw(2).as_str().unwrap_or("");
-            Ok(query.matches(title, channel))
+            let id = ctx.get_raw(3).as_str().unwrap_or("");
+            Ok(query.matches(title, channel, id))
         },
     )
 }
@@ -869,7 +870,7 @@ fn feed_where(
         }
         if let Some(term) = f.search.as_ref().filter(|s| !s.trim().is_empty()) {
             args.push(Box::new(term.clone()));
-            sql.push_str(&format!(" AND search_match(?{}, v.title, c.title)", args.len()));
+            sql.push_str(&format!(" AND search_match(?{}, v.title, c.title, v.id)", args.len()));
         }
     }
     Some((sql, args))
@@ -4305,6 +4306,12 @@ mod tests {
         let f = |s: &str| VideoFilter { search: Some(s.into()), ..Default::default() };
         assert_eq!(d.list_videos(&f("cotton")).unwrap().len(), 1);
         assert_eq!(d.list_videos(&f("alpha")).unwrap().len(), 2, "channel name should match");
+        // The id matches whole, and only whole: not as a substring of it.
+        let mut v = vid("dQw4w9WgXcQ", "UC1", Some(3));
+        v.title = "never gonna".into();
+        d.insert_video_if_new(&v).unwrap();
+        assert_eq!(d.list_videos(&f("dQw4w9WgXcQ")).unwrap().len(), 1, "the video id should match");
+        assert_eq!(d.list_videos(&f("w9Wg")).unwrap().len(), 0);
         // A literal % must not behave as a wildcard.
         assert_eq!(d.list_videos(&f("%")).unwrap().len(), 1);
     }

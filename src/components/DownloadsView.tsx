@@ -173,13 +173,14 @@ export default function DownloadsView({
     return () => { live = false; };
   }, [idsKey, reloadToken]);
 
-  // The search runs over what is loaded: titles, channels and series names.
+  // The search runs over what is loaded: titles, channels and series names,
+  // and the video id typed whole.
   const query = search.trim();
   const shows = useMemo(() => parseSearch(query), [query]);
   const mark = useMemo(() => highlighter(query), [query]);
   const { active, completed, failed } = useMemo(() => {
     const found = query
-      ? items.filter((v) => shows([v.title, v.channel_title, series.get(v.id)?.stem ?? ""]))
+      ? items.filter((v) => shows([v.title, v.channel_title, series.get(v.id)?.stem ?? ""], v.id))
       : items;
     return {
       active: found
