@@ -50,15 +50,17 @@ export default function VideoGrid({
   partsPanel = "visible", onLoadMore, onAction, onContextMenu, ask, onAnswer, onOpenSeries, marking,
   empty,
 }: Props) {
-  const sentinel = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   // Held in a ref so the observer survives every parent re-render.
   const more = useRef({ hasMore, loading, onLoadMore });
   more.current = { hasMore, loading, onLoadMore };
 
-  useEffect(() => {
-    const node = sentinel.current;
-    if (!node) return;
+  // A ref callback, not a mount effect: the empty state unmounts the sentinel,
+  // and the cards coming back bring a new one. An effect run once at mount
+  // went on watching the detached node, so after any list that came back empty
+  // -- a search with no hits yet, a channel with nothing unwatched -- the feed
+  // never paged again. Stable, so a re-render does not re-observe.
+  const sentinel = useCallback((node: HTMLDivElement) => {
     const io = new IntersectionObserver(
       (entries) => {
         const { hasMore: h, loading: l, onLoadMore: fn } = more.current;
