@@ -6746,12 +6746,14 @@ use crate::sync::snapshot::{
 /// an un-watch travels at all.
 const SYNC_TOUCHED: &str = "(added_manually <> 0 OR watched_changed_at IS NOT NULL
      OR hidden_changed_at IS NOT NULL OR sibling_changed_at IS NOT NULL
-     OR series_hidden_changed_at IS NOT NULL OR part_links_refused_changed_at IS NOT NULL)";
+     OR series_hidden_changed_at IS NOT NULL OR part_links_refused_changed_at IS NOT NULL
+     OR watch_later_changed_at IS NOT NULL)";
 
 const SYNC_VIDEO_COLUMNS: &str = "id, channel_id, title, published_at, sort_at, duration_secs,
      added_manually, first_seen_at, watched, watched_at, watched_changed_at,
      hidden, hidden_changed_at, sibling_group, sibling_changed_at,
-     series_hidden, series_hidden_changed_at, part_links_refused, part_links_refused_changed_at";
+     series_hidden, series_hidden_changed_at, part_links_refused, part_links_refused_changed_at,
+     watch_later, watch_later_changed_at";
 
 const SYNC_CHANNEL_COLUMNS: &str =
     "id, title, handle, url, subscribed, subscribed_changed_at, member, member_changed_at";
@@ -6766,6 +6768,7 @@ fn map_sync_video(r: &Row) -> rusqlite::Result<SyncVideo> {
         sibling_group: r.get(13)?, sibling_changed_at: r.get(14)?,
         series_hidden: r.get(15)?, series_hidden_changed_at: r.get(16)?,
         part_links_refused: r.get(17)?, part_links_refused_changed_at: r.get(18)?,
+        watch_later: r.get(19)?, watch_later_changed_at: r.get(20)?,
     })
 }
 
@@ -6814,12 +6817,13 @@ fn channel_state(c: &SyncChannel) -> (bool, Option<i64>, bool, Option<i64>) {
 #[allow(clippy::type_complexity)]
 fn video_state(v: &SyncVideo)
     -> ((bool, Option<i64>, Option<i64>, bool, Option<i64>, Option<&str>, Option<i64>, bool, i64,
-         bool, Option<i64>), (bool, Option<i64>)) {
+         bool, Option<i64>), (bool, Option<i64>, bool, Option<i64>)) {
     // Nested because the standard library compares tuples of at most twelve.
     ((v.watched, v.watched_at, v.watched_changed_at, v.hidden, v.hidden_changed_at,
       v.sibling_group.as_deref(), v.sibling_changed_at, v.added_manually, v.added_at,
       v.series_hidden, v.series_hidden_changed_at),
-     (v.part_links_refused, v.part_links_refused_changed_at))
+     (v.part_links_refused, v.part_links_refused_changed_at, v.watch_later,
+      v.watch_later_changed_at))
 }
 
 /// `removed_at` only ever moves forward, so a second apply of the same
@@ -6875,9 +6879,10 @@ INSERT INTO videos (id, channel_id, title, thumb_url, published_at, sort_at, fee
                     added_manually, duration_secs, status, first_seen_at,
                     watched, watched_at, watched_changed_at, hidden, hidden_changed_at,
                     sibling_group, sibling_changed_at, series_hidden, series_hidden_changed_at,
-                    part_links_refused, part_links_refused_changed_at)
+                    part_links_refused, part_links_refused_changed_at,
+                    watch_later, watch_later_changed_at)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, 'ready', ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-        ?17, ?18, ?19, ?20)";
+        ?17, ?18, ?19, ?20, ?21, ?22)";
 
 const SET_SYNC_VIDEO: &str = "
 UPDATE videos SET watched = ?2, watched_at = ?3, watched_changed_at = ?4,
@@ -6885,7 +6890,8 @@ UPDATE videos SET watched = ?2, watched_at = ?3, watched_changed_at = ?4,
                   sibling_group = ?7, sibling_changed_at = ?8,
                   added_manually = ?9, first_seen_at = ?10,
                   series_hidden = ?11, series_hidden_changed_at = ?12,
-                  part_links_refused = ?13, part_links_refused_changed_at = ?14
+                  part_links_refused = ?13, part_links_refused_changed_at = ?14,
+                  watch_later = ?15, watch_later_changed_at = ?16
  WHERE id = ?1";
 
 /// [`RESTAMP_SYNC_CHANNEL`], for a video.
@@ -6894,7 +6900,8 @@ UPDATE videos SET watched_changed_at = COALESCE(?2, watched_changed_at),
                   hidden_changed_at  = COALESCE(?3, hidden_changed_at),
                   sibling_changed_at = COALESCE(?4, sibling_changed_at),
                   series_hidden_changed_at = COALESCE(?5, series_hidden_changed_at),
-                  part_links_refused_changed_at = COALESCE(?6, part_links_refused_changed_at)
+                  part_links_refused_changed_at = COALESCE(?6, part_links_refused_changed_at),
+                  watch_later_changed_at = COALESCE(?7, watch_later_changed_at)
  WHERE id = ?1";
 
 fn insert_sync_channel(conn: &Connection, c: &SyncChannel) -> Result<()> {
@@ -6915,7 +6922,8 @@ fn insert_sync_video(conn: &Connection, v: &SyncVideo) -> Result<()> {
                 v.watched_changed_at, v.hidden as i64, v.hidden_changed_at,
                 v.sibling_group, v.sibling_changed_at, v.series_hidden as i64,
                 v.series_hidden_changed_at, v.part_links_refused as i64,
-                v.part_links_refused_changed_at],
+                v.part_links_refused_changed_at, v.watch_later as i64,
+                v.watch_later_changed_at],
     )?;
     Ok(())
 }
@@ -7111,11 +7119,13 @@ impl Db {
                             joined.sibling_changed_at, joined.added_manually as i64,
                             joined.added_at, joined.series_hidden as i64,
                             joined.series_hidden_changed_at, joined.part_links_refused as i64,
-                            joined.part_links_refused_changed_at])?;
+                            joined.part_links_refused_changed_at, joined.watch_later as i64,
+                            joined.watch_later_changed_at])?;
                         tx.execute(RESTAMP_SYNC_VIDEO, params![
                             joined.id, joined.watched_changed_at, joined.hidden_changed_at,
                             joined.sibling_changed_at, joined.series_hidden_changed_at,
-                            joined.part_links_refused_changed_at])?;
+                            joined.part_links_refused_changed_at,
+                            joined.watch_later_changed_at])?;
                         writes += 1;
                     }
                     continue;
@@ -8785,6 +8795,59 @@ mod sync_tests {
     /// A snapshot with the sender's name taken off, so two machines' can be compared.
     fn anon(d: &Db) -> Snapshot {
         Snapshot { machine_name: String::new(), ..d.sync_snapshot("x").unwrap() }
+    }
+
+    fn later(d: &Db, id: &str) -> (bool, bool) {
+        let v = d.get_video(id).unwrap().unwrap();
+        (v.watched, v.watch_later)
+    }
+
+    #[test]
+    fn a_watch_later_mark_travels_and_a_watch_elsewhere_clears_it_on_both() {
+        let (a, b) = (library(), library());
+        a.set_watch_later("a", true).unwrap();
+        pin(&a, "videos", "a", "watch_later_changed_at=150");
+        assert!(sync(&a, &b).changed);
+        assert_eq!(later(&b, "a"), (false, true));
+
+        b.set_watched("a", true).unwrap();
+        pin(&b, "videos", "a", "watched_at=200, watched_changed_at=200, watch_later_changed_at=200");
+        assert_eq!(later(&b, "a"), (true, false));
+        sync(&b, &a);
+        assert_eq!(later(&a, "a"), (true, false));
+        assert!(!sync(&a, &b).changed);
+        assert_eq!(anon(&a), anon(&b));
+    }
+
+    #[test]
+    fn a_watch_made_before_the_mark_arrived_still_clears_it() {
+        // B watched at 200 never having seen A's mark of 150.
+        let (a, b) = (library(), library());
+        a.set_watch_later("a", true).unwrap();
+        pin(&a, "videos", "a", "watch_later_changed_at=150");
+        b.set_watched("a", true).unwrap();
+        pin(&b, "videos", "a", "watched_at=200, watched_changed_at=200");
+        sync(&a, &b);
+        assert_eq!(later(&b, "a"), (true, false));
+        sync(&b, &a);
+        assert_eq!(later(&a, "a"), (true, false));
+        assert!(!sync(&a, &b).changed);
+        assert_eq!(anon(&a), anon(&b));
+    }
+
+    #[test]
+    fn a_mark_made_after_the_watch_is_a_rewatch_and_the_apply_keeps_it() {
+        // A watched at 100; B, which had not heard, saved it at 200.
+        let (a, b) = (library(), library());
+        a.set_watched("a", true).unwrap();
+        pin(&a, "videos", "a", "watched_at=100, watched_changed_at=100");
+        b.set_watch_later("a", true).unwrap();
+        pin(&b, "videos", "a", "watch_later_changed_at=200");
+        sync(&a, &b);
+        assert_eq!(later(&b, "a"), (true, true), "the local trigger must not take it");
+        sync(&b, &a);
+        assert_eq!(later(&a, "a"), (true, true));
+        assert_eq!(anon(&a), anon(&b));
     }
 
     #[test]

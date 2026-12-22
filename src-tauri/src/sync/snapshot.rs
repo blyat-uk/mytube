@@ -80,6 +80,14 @@ pub struct SyncVideo {
     pub part_links_refused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_links_refused_changed_at: Option<i64>,
+    /// Saved to watch later (DB v21): a pair of its own, kept exactly like
+    /// `series_hidden` -- left out while unset, read as never set from a
+    /// machine that does not know the keys. [`merge_video`] clears it when the
+    /// merged watch is the later of the two.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_later: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_later_changed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -198,10 +206,18 @@ pub(crate) fn merge_channel(copies: &[&SyncChannel]) -> SyncChannel {
 /// flag but not the instant must still settle the same way in any order.
 /// Without stamps -- a manual add nobody has touched since -- the later add
 /// names the row.
+///
+/// Watching a video clears its watch-later mark for good, and a machine that
+/// watched it before the mark reached it never cleared anything: so a merged
+/// watch at or after the merged mark clears it here, dated by that watch. A
+/// mark made after the watch is a rewatch and stays. Both sides of the rule
+/// are winners already, so it settles the same way in any order. The local
+/// half is `WATCH_LATER_TRIGGERS`, which leaves an apply alone.
 pub(crate) fn merge_video(copies: &[&SyncVideo]) -> SyncVideo {
     let meta = winner(copies, |v| {
         (newest(&[v.watched_changed_at, v.hidden_changed_at, v.sibling_changed_at,
-                  v.series_hidden_changed_at, v.part_links_refused_changed_at]),
+                  v.series_hidden_changed_at, v.part_links_refused_changed_at,
+                  v.watch_later_changed_at]),
          v.added_at, v.title.clone(), v.channel_id.clone(),
          v.published_at, v.sort_at, v.duration_secs)
     });
@@ -210,6 +226,12 @@ pub(crate) fn merge_video(copies: &[&SyncVideo]) -> SyncVideo {
     let sibling = winner(copies, |v| (v.sibling_changed_at, v.sibling_group.clone()));
     let series = winner(copies, |v| (v.series_hidden_changed_at, v.series_hidden));
     let refused = winner(copies, |v| (v.part_links_refused_changed_at, v.part_links_refused));
+    let later = winner(copies, |v| (v.watch_later_changed_at, v.watch_later));
+    let (watch_later, watch_later_changed_at) = match (later.watch_later, watched.watched) {
+        (true, true) if watched.watched_changed_at >= later.watch_later_changed_at =>
+            (false, watched.watched_changed_at),
+        _ => (later.watch_later, later.watch_later_changed_at),
+    };
     SyncVideo {
         id: meta.id.clone(),
         channel_id: meta.channel_id.clone(),
@@ -230,6 +252,8 @@ pub(crate) fn merge_video(copies: &[&SyncVideo]) -> SyncVideo {
         series_hidden_changed_at: series.series_hidden_changed_at,
         part_links_refused: refused.part_links_refused,
         part_links_refused_changed_at: refused.part_links_refused_changed_at,
+        watch_later,
+        watch_later_changed_at,
     }
 }
 
@@ -252,7 +276,8 @@ mod tests {
                     hidden: false, hidden_changed_at: None,
                     sibling_group: None, sibling_changed_at: None,
                     series_hidden: false, series_hidden_changed_at: None,
-                    part_links_refused: false, part_links_refused_changed_at: None }
+                    part_links_refused: false, part_links_refused_changed_at: None,
+                    watch_later: false, watch_later_changed_at: None }
     }
 
     fn snap(name: &str, channels: Vec<SyncChannel>, videos: Vec<SyncVideo>,
@@ -274,6 +299,47 @@ mod tests {
         let m = merge(&[videos(vec![a]), videos(vec![b])]);
         assert_eq!(m.videos.len(), 1);
         m.videos.into_iter().next().unwrap()
+    }
+
+    fn saved(at: i64) -> SyncVideo {
+        SyncVideo { watch_later: true, watch_later_changed_at: Some(at), ..vid("a") }
+    }
+
+    fn seen(at: i64) -> SyncVideo {
+        SyncVideo { watched: true, watched_at: Some(at), watched_changed_at: Some(at), ..vid("a") }
+    }
+
+    #[test]
+    fn a_watch_after_the_mark_clears_it_whichever_way_round() {
+        for m in [one(saved(10), seen(20)), one(seen(20), saved(10))] {
+            assert!(m.watched);
+            assert!(!m.watch_later);
+            assert_eq!(m.watch_later_changed_at, Some(20), "dated by the watch that cleared it");
+        }
+        let tie = one(saved(20), seen(20));
+        assert!(!tie.watch_later, "the same second: the watch wins");
+    }
+
+    #[test]
+    fn a_mark_after_the_watch_is_a_rewatch_and_stays() {
+        let m = one(seen(10), saved(20));
+        assert!(m.watched && m.watch_later);
+        assert_eq!(one(saved(20), seen(10)), m);
+    }
+
+    #[test]
+    fn taking_the_mark_off_travels_by_its_stamp() {
+        let off = SyncVideo { watch_later_changed_at: Some(30), ..vid("a") };
+        assert!(!one(saved(10), off.clone()).watch_later);
+        assert!(one(off, saved(40)).watch_later);
+    }
+
+    #[test]
+    fn an_unset_mark_is_left_out_of_the_bytes() {
+        let json = serde_json::to_string(&vid("a")).unwrap();
+        assert!(!json.contains("watch_later"), "{json}");
+        let back: SyncVideo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, vid("a"));
     }
 
     #[test]

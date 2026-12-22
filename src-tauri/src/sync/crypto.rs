@@ -205,6 +205,8 @@ mod tests {
                 series_hidden_changed_at: Some(80),
                 part_links_refused: false,
                 part_links_refused_changed_at: None,
+                watch_later: false,
+                watch_later_changed_at: None,
             }],
             tombstones: vec![Tombstone { kind: TombstoneKind::Video, id: "gone".into(), removed_at: 9 }],
         }
