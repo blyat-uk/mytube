@@ -47,16 +47,12 @@ export interface Marking {
   forGroup: (g: VideoGroup) => CardMark;
 }
 
-export const CROSS_CHANNEL = "Siblings must come from the same channel.";
-
 interface Options {
   /** Sends the ids on; the caller owns the toast and the refetch. */
   mark: (ids: string[]) => void;
   /** A drop landed. The caller asks before marking, and calls `mark` itself
    *  on a yes. Leaders in drag order, the card dropped on last. */
   confirmDrop: (videos: Video[]) => void;
-  /** Told why a gesture was declined. */
-  refuse: (message: string) => void;
 }
 
 export function useSiblingMarking(groups: VideoGroup[], o: Options): Marking {
@@ -97,32 +93,13 @@ export function useSiblingMarking(groups: VideoGroup[], o: Options): Marking {
     return () => window.removeEventListener("keydown", onKey);
   }, [clear]);
 
-  const channelOf = useCallback(
-    (leaderId: string) => byLeader.get(leaderId)?.channel_id,
-    [byLeader],
-  );
-
-  /** Whether every id named, plus `target`, sits on one channel. */
-  const sameChannel = useCallback(
-    (ids: string[], target?: string) => {
-      const all = target === undefined ? ids : [...ids, target];
-      const channels = new Set(all.map(channelOf));
-      return channels.size === 1 && !channels.has(undefined);
-    },
-    [channelOf],
-  );
-
   const submit = useCallback(
     (ids: string[]) => {
       if (ids.length < 2) return;
-      if (!sameChannel(ids)) {
-        o.refuse(CROSS_CHANNEL);
-        return;
-      }
       o.mark(ids);
       clear();
     },
-    [o, sameChannel, clear],
+    [o, clear],
   );
 
   const markSelected = useCallback(() => submit([...selected]), [submit, selected]);
@@ -133,8 +110,8 @@ export function useSiblingMarking(groups: VideoGroup[], o: Options): Marking {
    * stale and never change identity -- which is what lets a memoised card skip
    * a render when nothing about *it* changed.
    */
-  const latest = useRef({ selected, clear, sameChannel, byLeader, o });
-  latest.current = { selected, clear, sameChannel, byLeader, o };
+  const latest = useRef({ selected, clear, byLeader, o });
+  latest.current = { selected, clear, byLeader, o };
 
   /** Per leader: its handlers, and the last `CardMark` handed out for it. */
   const cards = useRef(new Map<string, { handlers: CardHandlers; last?: CardMark }>());
@@ -208,10 +185,9 @@ export function useSiblingMarking(groups: VideoGroup[], o: Options): Marking {
         },
         onDragOver: (e) => {
           const src = dragged.current;
-          // Not our drag, dropping onto itself, or across channels: no
-          // preventDefault, so the browser refuses the drop and the card
-          // never lights up.
-          if (src.length === 0 || src.includes(id) || !latest.current.sameChannel(src, id)) return;
+          // Not our drag, or dropping onto itself: no preventDefault, so the
+          // browser refuses the drop and the card never lights up.
+          if (src.length === 0 || src.includes(id)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "move";
           setDropOn(id);
@@ -224,10 +200,6 @@ export function useSiblingMarking(groups: VideoGroup[], o: Options): Marking {
           setDropOn(null);
           if (src.length === 0 || src.includes(id)) return;
           const now = latest.current;
-          if (!now.sameChannel(src, id)) {
-            now.o.refuse(CROSS_CHANNEL);
-            return;
-          }
           const videos = [...src, id].map((v) => now.byLeader.get(v));
           if (videos.some((v) => v === undefined)) return;
           now.o.confirmDrop(videos as Video[]);

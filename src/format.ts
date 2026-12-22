@@ -59,6 +59,12 @@ export function latestPublished(videos: { published_at: number | null }[]): numb
   return latest;
 }
 
+/** The channels a series is on, the leading part's first: two or more once
+ *  cards from different channels were marked siblings by hand. */
+export function channelNames(videos: { channel_title: string }[]): string {
+  return [...new Set(videos.map((v) => v.channel_title))].join(" + ");
+}
+
 const DAY_MS = 86_400_000;
 
 function daysInMonth(y: number, m: number): number {

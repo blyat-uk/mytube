@@ -1022,6 +1022,93 @@ impl Atoms {
     }
 }
 
+/// The cards of one or more channels: each channel's [`Atoms`], matched on its
+/// own exactly as if the others were not there, and joined only where the user
+/// marked videos on different channels siblings by hand.
+///
+/// A creator who moves a series to a second channel leaves two cards no title
+/// rule should weld -- two channels sharing a title is usually a coincidence.
+/// So titles and descriptions never cross a channel; a shared hand-made key
+/// does, and it brings the whole card of the video that carries it. That is
+/// what lets a later part on either channel land on the joined card: it joins
+/// its own channel's half as it always did.
+///
+/// With no key spanning two channels this is each channel's `Atoms`, verbatim.
+pub struct Cards {
+    channels: Vec<Atoms>,
+    /// Which of `channels` each video is on.
+    channel_of: HashMap<String, usize>,
+    /// Per key held on more than one channel, one video holding it on each.
+    /// One is enough: those sharing a key on one channel are one atom.
+    bridges: Vec<Vec<(usize, String)>>,
+    /// The bridge each video holding such a key belongs to.
+    bridge_of: HashMap<String, usize>,
+}
+
+impl Cards {
+    /// `channels` holds one channel's entries each.
+    pub fn new(channels: Vec<Vec<Entry>>) -> Self {
+        let mut channel_of = HashMap::new();
+        let mut holders: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+        for (c, entries) in channels.iter().enumerate() {
+            for e in entries {
+                channel_of.insert(e.id.clone(), c);
+                if let Some(key) = &e.group {
+                    holders.entry(key.clone()).or_default().push((c, e.id.clone()));
+                }
+            }
+        }
+        let (mut bridges, mut bridge_of) = (Vec::new(), HashMap::new());
+        for mut held in holders.into_values() {
+            // Pushed a channel at a time, so the channels are in order.
+            if held.first().map(|h| h.0) == held.last().map(|h| h.0) { continue; }
+            bridge_of.extend(held.iter().map(|(_, id)| (id.clone(), bridges.len())));
+            held.dedup_by_key(|h| h.0);
+            bridges.push(held);
+        }
+        Self {
+            channels: channels.into_iter().map(Atoms::new).collect(),
+            channel_of,
+            bridges,
+            bridge_of,
+        }
+    }
+
+    /// [`Atoms::linked_ids`] over every channel.
+    pub fn linked_ids(&self) -> HashSet<&str> {
+        self.channels.iter().flat_map(Atoms::linked_ids).collect()
+    }
+
+    /// [`Atoms::group_led_by`], with the cards on other channels a hand mark
+    /// joins to it. The anchor still comes first, then the rest of its own
+    /// channel's card.
+    pub fn group_led_by(&self, anchor: &str) -> Vec<&str> {
+        let Some(&c) = self.channel_of.get(anchor) else { return Vec::new() };
+        let mut card = self.channels[c].group_led_by(anchor);
+        if self.bridges.is_empty() { return card; }
+
+        let mut on_card: HashSet<&str> = card.iter().copied().collect();
+        let mut crossed = vec![false; self.bridges.len()];
+        let mut next = 0;
+        // Grows as it goes: a card brought in can hold a bridge of its own, to
+        // a third channel.
+        while next < card.len() {
+            let bridge = self.bridge_of.get(card[next]);
+            next += 1;
+            let Some(&b) = bridge else { continue };
+            if std::mem::replace(&mut crossed[b], true) { continue; }
+            // The anchor's own channel too: a marked video's titles seed there,
+            // as a marked atom's do, so the card is the same from either side.
+            for (c, id) in &self.bridges[b] {
+                for m in self.channels[*c].group_led_by(id) {
+                    if on_card.insert(m) { card.push(m); }
+                }
+            }
+        }
+        card
+    }
+}
+
 /// An atom [`Atoms::group_led_by`] searches from.
 #[derive(Clone)]
 struct Seed {

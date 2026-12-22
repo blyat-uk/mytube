@@ -1113,7 +1113,7 @@ describe("what an open series reports to the series bar", () => {
     ];
     const { onSeriesTally } = renderView({ siblingOf: video({ id: "p1" }) });
     await waitFor(() => expect(onSeriesTally).toHaveBeenCalled());
-    expect(onSeriesTally).toHaveBeenLastCalledWith({ parts: 3, runtime: "40m", unknown: 0 });
+    expect(onSeriesTally).toHaveBeenLastCalledWith({ parts: 3, runtime: "40m", unknown: 0, channel: "Veritasium" });
   });
 
   /** A part with no duration yet would silently understate the total. */
@@ -1124,14 +1124,14 @@ describe("what an open series reports to the series bar", () => {
     ];
     const { onSeriesTally } = renderView({ siblingOf: video({ id: "p1" }) });
     await waitFor(() => expect(onSeriesTally).toHaveBeenCalled());
-    expect(onSeriesTally).toHaveBeenLastCalledWith({ parts: 2, runtime: "1h", unknown: 1 });
+    expect(onSeriesTally).toHaveBeenLastCalledWith({ parts: 2, runtime: "1h", unknown: 1, channel: "Veritasium" });
   });
 
   it("reports a lone anchor as one part, which is an answer of its own", async () => {
     videos = [video({ id: "p1", duration_secs: 754 })];
     const { onSeriesTally } = renderView({ siblingOf: video({ id: "p1" }) });
     await waitFor(() => expect(onSeriesTally).toHaveBeenCalled());
-    expect(onSeriesTally).toHaveBeenLastCalledWith({ parts: 1, runtime: "12m", unknown: 0 });
+    expect(onSeriesTally).toHaveBeenLastCalledWith({ parts: 1, runtime: "12m", unknown: 0, channel: "Veritasium" });
   });
 
   it("says nothing at all in the ordinary feed", async () => {
@@ -1508,17 +1508,18 @@ describe("marking siblings by hand", () => {
     expect(data.effectAllowed).toBe("move");
   });
 
-  it("refuses a drop from another channel, and never lights the card up", async () => {
+  it("takes a drop from another channel, asking first as ever", async () => {
     renderView();
     const [a, , far] = await cardsReady(3);
     const data = dt();
     fireEvent.dragStart(a, { dataTransfer: data });
     fireEvent.dragOver(far, { dataTransfer: data });
-    expect(cards()[2].className).not.toContain("is-drop-target");
+    expect(cards()[2].className).toContain("is-drop-target");
 
     fireEvent.drop(far, { dataTransfer: data });
-    expect(await screen.findByText("Siblings must come from the same channel.")).toBeTruthy();
-    expect(markSiblings).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole("dialog", { name: "Mark these two as siblings?" });
+    fireEvent.click(getByRole(dialog, "button", { name: "Mark as siblings" }));
+    await waitFor(() => expect(markSiblings).toHaveBeenCalledTimes(1));
   });
 
   it("dragging a picked card brings the whole selection", async () => {
@@ -1530,9 +1531,7 @@ describe("marking siblings by hand", () => {
     const data = dt();
     fireEvent.dragStart(a, { dataTransfer: data });
     fireEvent.drop(b, { dataTransfer: data });
-    // Two channels in one link: refused rather than half-applied.
-    expect(await screen.findByText("Siblings must come from the same channel.")).toBeTruthy();
-    expect(markSiblings).not.toHaveBeenCalled();
+    expect(await screen.findByRole("dialog", { name: "Mark 3 videos as siblings?" })).toBeTruthy();
   });
 
   it("offers Unlink only for a video carrying a mark", async () => {

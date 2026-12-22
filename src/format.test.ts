@@ -3,7 +3,16 @@ import {
   formatDuration, formatTotalRuntime, formatRelative, formatViews, formatBytes, cardAction,
   videoUrl, hasDownloadedFile, seriesRuntime, formatDay, formatCompact, formatLibraryRuntime,
   percentOf, initials, nameHue, cardTiles,
+  channelNames,
 } from "./format";
+
+describe("channelNames", () => {
+  it("names each channel once, the leading part's first", () => {
+    const on = (channel_title: string) => ({ channel_title });
+    expect(channelNames([on("B"), on("A"), on("B")])).toBe("B + A");
+    expect(channelNames([on("A"), on("A")])).toBe("A");
+  });
+});
 
 describe("formatDuration", () => {
   it("formats minutes and seconds", () => expect(formatDuration(754)).toBe("12:34"));

@@ -790,6 +790,46 @@ fn channel_rows(
     Ok((entries, facts))
 }
 
+/// `channels`, each grouped with every channel a hand-made sibling key ties it
+/// to, directly or through another: the sets that have to be matched together
+/// ([`siblings::Cards`]). A channel no key leads out of -- nearly every one --
+/// comes back alone, so nothing more is read for it.
+fn channel_clusters(
+    conn: &Connection,
+    channels: impl IntoIterator<Item = String>,
+) -> Result<Vec<Vec<String>>> {
+    let mut by_key: HashMap<String, Vec<String>> = HashMap::new();
+    let mut st = conn.prepare_cached(
+        "SELECT DISTINCT sibling_group, channel_id FROM videos WHERE sibling_group IS NOT NULL")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (key, channel) = row?;
+        by_key.entry(key).or_default().push(channel);
+    }
+    let mut tied: HashMap<&str, Vec<&str>> = HashMap::new();
+    for held in by_key.values().filter(|held| held.len() > 1) {
+        for channel in held {
+            tied.entry(channel).or_default().extend(held.iter().map(String::as_str));
+        }
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for channel in channels {
+        if !seen.insert(channel.clone()) { continue; }
+        let mut cluster = vec![channel];
+        let mut next = 0;
+        while next < cluster.len() {
+            for other in tied.get(cluster[next].as_str()).into_iter().flatten() {
+                if seen.insert(other.to_string()) { cluster.push(other.to_string()); }
+            }
+            next += 1;
+        }
+        out.push(cluster);
+    }
+    Ok(out)
+}
+
 /// A channel's ready rows as the description rule alone sees them: ids and
 /// claims, titles left empty. For the readers that need to know which videos
 /// a description linked and nothing else; see [`siblings::description_linked`].
@@ -989,7 +1029,8 @@ struct WalkRows {
     /// The feed's rows, in its order, each with its channel. Each is a
     /// candidate leader: the walk takes them top-down.
     seeds: Vec<(String, String)>,
-    /// Every ready row on each channel a seed belongs to, read once per channel.
+    /// Every ready row on each channel a seed belongs to, and on any channel a
+    /// hand mark ties to one, read once per channel.
     by_channel: HashMap<String, (Vec<siblings::Entry>, HashMap<String, PartFacts>)>,
 }
 
@@ -1032,9 +1073,10 @@ impl WalkRows {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut by_channel = HashMap::new();
-        for (_, channel) in &seeds {
-            if by_channel.contains_key(channel) { continue; }
-            by_channel.insert(channel.clone(), channel_rows(conn, channel)?);
+        let channels = seeds.iter().map(|(_, channel)| channel.clone());
+        for channel in channel_clusters(conn, channels)?.into_iter().flatten() {
+            let rows = channel_rows(conn, &channel)?;
+            by_channel.insert(channel, rows);
         }
         if f.watch_later {
             let mut st = conn.prepare_cached(
@@ -1068,31 +1110,30 @@ impl WalkRows {
     fn walk(self) -> Walk {
         // Bucketed first. The atoms take the entries whole, so the former
         // names are set aside before they do, for the few rows that have any.
-        let mut index: HashMap<String, siblings::Atoms> = HashMap::new();
+        let mut channels: Vec<Vec<siblings::Entry>> = Vec::with_capacity(self.by_channel.len());
         let mut parts: HashMap<String, PartFacts> = HashMap::new();
         let mut former: HashMap<String, Vec<String>> = HashMap::new();
-        let mut linked: HashSet<String> = HashSet::new();
-        for (channel, (entries, facts)) in self.by_channel {
+        for (entries, facts) in self.by_channel.into_values() {
             parts.extend(facts);
             former.extend(
                 entries.iter()
                     .filter(|e| !e.former_titles.is_empty())
                     .map(|e| (e.id.clone(), e.former_titles.clone())),
             );
-            let atoms = siblings::Atoms::new(entries);
-            linked.extend(atoms.linked_ids().into_iter().map(String::from));
-            index.insert(channel, atoms);
+            channels.push(entries);
         }
+        let cards = siblings::Cards::new(channels);
+        let linked = cards.linked_ids().into_iter().map(String::from).collect();
 
         // Top-down: the first part to survive the filters leads its group, and
         // every part it claims is struck off so it cannot open a group of its
         // own further down the feed.
         let mut consumed: HashSet<String> = HashSet::new();
         let mut groups: Vec<Vec<String>> = Vec::new();
-        for (id, channel) in &self.seeds {
+        for (id, _) in &self.seeds {
             if consumed.contains(id) { continue; }
             let mut members: Vec<String> =
-                index[channel].group_led_by(id).into_iter().map(String::from).collect();
+                cards.group_led_by(id).into_iter().map(String::from).collect();
             // A seed the atoms do not know is a row that stopped being `ready`
             // between the two queries; it still deserves its own card.
             if members.is_empty() { members.push(id.clone()); }
@@ -1916,26 +1957,30 @@ impl Db {
         Ok(st.query_row(params![id], map_video).optional()?)
     }
 
-    /// Ids of every ready video on the anchor's channel that belongs on the same
-    /// card -- the anchor itself included, since a series view that omits the
+    /// Ids of every ready video that belongs on the anchor's card, on its own
+    /// channel or on one a hand mark ties to it -- the anchor itself included, since a series view that omits the
     /// video you opened it from is disorienting.
     ///
-    /// Takes the lock only to read the channel's rows and matches after letting
+    /// Takes the lock only to read the channels' rows and matches after letting
     /// go of it, so it must never be called with the lock held -- it is not
     /// reentrant.
     fn sibling_ids(&self, anchor_id: &str) -> Result<(Vec<String>, HashSet<String>)> {
-        let entries = {
+        let channels = {
             let conn = self.conn.lock().unwrap();
             let channel_id: Option<String> = conn
                 .query_row("SELECT channel_id FROM videos WHERE id=?1", params![anchor_id],
                            |r| r.get(0))
                 .optional()?;
             let Some(channel_id) = channel_id else { return Ok((Vec::new(), HashSet::new())) };
-            channel_rows(&conn, &channel_id)?.0
+            channel_clusters(&conn, [channel_id])?
+                .iter()
+                .flatten()
+                .map(|c| Ok(channel_rows(&conn, c)?.0))
+                .collect::<Result<Vec<_>>>()?
         };
-        let atoms = siblings::Atoms::new(entries);
-        let linked = atoms.linked_ids().into_iter().map(String::from).collect();
-        Ok((atoms.group_led_by(anchor_id).into_iter().map(String::from).collect(), linked))
+        let cards = siblings::Cards::new(channels);
+        let linked = cards.linked_ids().into_iter().map(String::from).collect();
+        Ok((cards.group_led_by(anchor_id).into_iter().map(String::from).collect(), linked))
     }
 
     /// Which of `videos` a description link of their own put on a card, read
@@ -2303,9 +2348,9 @@ impl Db {
     /// than stranding half of one. The caller reports the number back, so what
     /// the user is told is what actually happened.
     ///
-    /// Refused across channels. Nothing in the schema enforces that, but the
-    /// grouping walk is per-channel and a card carries one channel's name, so a
-    /// link spanning two would have nowhere to show.
+    /// The videos may be on different channels: the key then joins the card each
+    /// is on into one, and is the only thing that ever does
+    /// ([`siblings::Cards`]).
     pub fn mark_siblings(&self, ids: &[String]) -> Result<usize> {
         let mut seen = HashSet::new();
         let ids: Vec<&String> = ids.iter().filter(|id| seen.insert(id.as_str())).collect();
@@ -2314,26 +2359,17 @@ impl Db {
         }
 
         let conn = self.conn.lock().unwrap();
-        let mut channels: HashSet<String> = HashSet::new();
         let mut keys: Vec<String> = Vec::new();
         for id in &ids {
-            let row: Option<(String, Option<String>)> = conn
-                .query_row(
-                    "SELECT channel_id, sibling_group FROM videos WHERE id=?1",
-                    params![id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+            let row: Option<Option<String>> = conn
+                .query_row("SELECT sibling_group FROM videos WHERE id=?1", params![id],
+                           |r| r.get(0))
                 .optional()?;
-            let Some((channel, key)) = row else {
+            let Some(key) = row else {
                 bail!("That video is no longer in the library.");
             };
-            channels.insert(channel);
             if let Some(k) = key { keys.push(k); }
         }
-        if channels.len() > 1 {
-            bail!("Siblings must come from the same channel.");
-        }
-
         // Reusing a key a merge already has keeps one of the two groups' own
         // identity; a fresh one is only minted when neither side had a group.
         // A minted key cannot collide: it would take the same anchor keying two
@@ -2477,6 +2513,12 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// [`Db::series_entries`] for each of `channels`, as [`siblings::Cards`]
+    /// takes them.
+    fn cluster_entries(conn: &Connection, channels: &[String]) -> Result<Vec<Vec<siblings::Entry>>> {
+        channels.iter().map(|c| Self::series_entries(conn, c)).collect()
+    }
+
     /// Hides (or brings back) the series `leader_id` leads, as a whole, and
     /// returns the ids of the parts whose flags changed.
     ///
@@ -2497,16 +2539,16 @@ impl Db {
     /// The lock is released for the matching, as in [`Db::sibling_ids`]. An
     /// unknown leader changes nothing.
     pub fn set_series_hidden(&self, leader_id: &str, hidden: bool) -> Result<Vec<String>> {
-        let entries = {
+        let channels = {
             let conn = self.conn.lock().unwrap();
             let channel_id: Option<String> = conn
                 .query_row("SELECT channel_id FROM videos WHERE id=?1", params![leader_id],
                            |r| r.get(0))
                 .optional()?;
             let Some(channel_id) = channel_id else { return Ok(Vec::new()) };
-            Self::series_entries(&conn, &channel_id)?
+            Self::cluster_entries(&conn, &channel_clusters(&conn, [channel_id])?.concat())?
         };
-        let parts: Vec<String> = siblings::Atoms::new(entries)
+        let parts: Vec<String> = siblings::Cards::new(channels)
             .group_led_by(leader_id)
             .into_iter()
             .map(String::from)
@@ -2575,9 +2617,9 @@ impl Db {
     /// actually marked are returned, so two callers racing over one part never
     /// both report it.
     pub fn hide_series_arrivals(&self) -> Result<Vec<String>> {
-        // Per channel holding a mark: every row on it, which are marked, and
-        // which are still undecided.
-        let channels: Vec<(Vec<siblings::Entry>, HashSet<String>, Vec<String>)> = {
+        // Per channel holding a mark, with those a hand mark ties to it: every
+        // row on them, which are marked, and which are still undecided.
+        let clusters: Vec<(Vec<Vec<siblings::Entry>>, HashSet<String>, Vec<String>)> = {
             let conn = self.conn.lock().unwrap();
             let ids: Vec<String> = {
                 let mut st = conn.prepare(
@@ -2586,36 +2628,38 @@ impl Db {
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut out = Vec::new();
-            for channel_id in ids {
+            for cluster in channel_clusters(&conn, ids)? {
                 let mut st = conn.prepare_cached(
                     "SELECT id, series_hidden FROM videos
                      WHERE channel_id=?1
                        AND (series_hidden=1
                             OR (series_hidden_changed_at IS NULL AND added_manually=0))")?;
-                let rows = st.query_map(params![channel_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-                })?;
                 let (mut marked, mut undecided) = (HashSet::new(), Vec::new());
-                for row in rows {
-                    let (id, is_marked) = row?;
-                    if is_marked { marked.insert(id); } else { undecided.push(id); }
+                for channel_id in &cluster {
+                    let rows = st.query_map(params![channel_id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+                    })?;
+                    for row in rows {
+                        let (id, is_marked) = row?;
+                        if is_marked { marked.insert(id); } else { undecided.push(id); }
+                    }
                 }
                 if undecided.is_empty() { continue; }
-                out.push((Self::series_entries(&conn, &channel_id)?, marked, undecided));
+                out.push((Self::cluster_entries(&conn, &cluster)?, marked, undecided));
             }
             out
         };
 
         let mut hide: Vec<String> = Vec::new();
-        for (entries, already, undecided) in channels {
-            let atoms = siblings::Atoms::new(entries);
+        for (channels, already, undecided) in clusters {
+            let cards = siblings::Cards::new(channels);
             let mut marked: HashSet<&str> = already.iter().map(String::as_str).collect();
             // Each candidate's card once, up front: which rows are marked
             // changes from pass to pass, but the cards themselves do not. A
             // card of one holds nothing but the candidate, which is unmarked.
             let mut pending: Vec<(&str, Vec<&str>)> = undecided
                 .iter()
-                .map(|id| (id.as_str(), atoms.group_led_by(id)))
+                .map(|id| (id.as_str(), cards.group_led_by(id)))
                 .filter(|(_, card)| card.len() > 1)
                 .collect();
             loop {
@@ -2670,7 +2714,7 @@ impl Db {
     /// The lock is released for the matching, as in [`Db::sibling_ids`]. An
     /// unknown leader changes nothing.
     pub fn set_series_auto_download(&self, leader_id: &str, on: bool) -> Result<Vec<String>> {
-        let (entries, marked) = {
+        let (channels, marked) = {
             let conn = self.conn.lock().unwrap();
             let channel_id: Option<String> = conn
                 .query_row("SELECT channel_id FROM videos WHERE id=?1", params![leader_id],
@@ -2680,19 +2724,21 @@ impl Db {
             let mut st = conn.prepare_cached(
                 "SELECT id FROM videos
                  WHERE channel_id=?1 AND series_auto_download_since IS NOT NULL")?;
-            let marked: HashSet<String> = st
-                .query_map(params![channel_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            (Self::series_entries(&conn, &channel_id)?, marked)
+            let cluster = channel_clusters(&conn, [channel_id])?.concat();
+            let mut marked: HashSet<String> = HashSet::new();
+            for channel_id in &cluster {
+                for id in st.query_map(params![channel_id], |r| r.get(0))? { marked.insert(id?); }
+            }
+            (Self::cluster_entries(&conn, &cluster)?, marked)
         };
-        let atoms = siblings::Atoms::new(entries);
+        let cards = siblings::Cards::new(channels);
         let mut parts: Vec<String> =
-            atoms.group_led_by(leader_id).into_iter().map(String::from).collect();
+            cards.group_led_by(leader_id).into_iter().map(String::from).collect();
         if !on {
             let mut seen: HashSet<String> = parts.iter().cloned().collect();
             let mut todo = parts.clone();
             while let Some(id) = todo.pop() {
-                for m in atoms.group_led_by(&id) {
+                for m in cards.group_led_by(&id) {
                     if marked.contains(m) && seen.insert(m.to_string()) {
                         parts.push(m.to_string());
                         todo.push(m.to_string());
@@ -2755,10 +2801,11 @@ impl Db {
     /// the gap must not be undone by a mark taken from before it -- so two
     /// callers racing over one part never both report it.
     pub fn mark_series_auto_download_arrivals(&self) -> Result<Vec<String>> {
-        // Per channel holding a mark: every row on it, the marked ones with
-        // their instants, and the candidates with when each was first seen.
-        type ChannelScan = (Vec<siblings::Entry>, HashMap<String, i64>, Vec<(String, i64)>);
-        let channels: Vec<ChannelScan> = {
+        // Per channel holding a mark, with those a hand mark ties to it: every
+        // row on them, the marked ones with their instants, and the candidates
+        // with when each was first seen.
+        type ClusterScan = (Vec<Vec<siblings::Entry>>, HashMap<String, i64>, Vec<(String, i64)>);
+        let clusters: Vec<ClusterScan> = {
             let conn = self.conn.lock().unwrap();
             let ids: Vec<String> = {
                 let mut st = conn.prepare(
@@ -2768,39 +2815,42 @@ impl Db {
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
             };
             let mut out = Vec::new();
-            for channel_id in ids {
+            for cluster in channel_clusters(&conn, ids)? {
                 let mut st = conn.prepare_cached(
                     "SELECT id, series_auto_download_since, first_seen_at FROM videos
                      WHERE channel_id=?1
                        AND (series_auto_download_since IS NOT NULL OR added_manually=0)")?;
-                let rows = st.query_map(params![channel_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?))
-                })?;
                 let (mut marked, mut unmarked) = (HashMap::new(), Vec::new());
-                for row in rows {
-                    let (id, since, seen) = row?;
-                    match since {
-                        Some(since) => { marked.insert(id, since); }
-                        None => unmarked.push((id, seen)),
+                for channel_id in &cluster {
+                    let rows = st.query_map(params![channel_id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?,
+                            r.get::<_, i64>(2)?))
+                    })?;
+                    for row in rows {
+                        let (id, since, seen) = row?;
+                        match since {
+                            Some(since) => { marked.insert(id, since); }
+                            None => unmarked.push((id, seen)),
+                        }
                     }
                 }
                 let Some(&earliest) = marked.values().min() else { continue };
                 unmarked.retain(|(_, seen)| *seen >= earliest);
                 if unmarked.is_empty() { continue; }
-                out.push((Self::series_entries(&conn, &channel_id)?, marked, unmarked));
+                out.push((Self::cluster_entries(&conn, &cluster)?, marked, unmarked));
             }
             out
         };
 
         // Each part to mark, its instant, and the marked part it came from.
         let mut mark: Vec<(String, i64, String)> = Vec::new();
-        for (entries, mut marked, candidates) in channels {
-            let atoms = siblings::Atoms::new(entries);
+        for (channels, mut marked, candidates) in clusters {
+            let cards = siblings::Cards::new(channels);
             // Each candidate's card once, up front, as in the hide sweep. A
             // card of one holds nothing but the candidate, which is unmarked.
             let mut pending: Vec<(&str, i64, Vec<&str>)> = candidates
                 .iter()
-                .map(|(id, seen)| (id.as_str(), *seen, atoms.group_led_by(id)))
+                .map(|(id, seen)| (id.as_str(), *seen, cards.group_led_by(id)))
                 .filter(|(_, _, card)| card.len() > 1)
                 .collect();
             loop {
@@ -2952,9 +3002,9 @@ impl Db {
         if ids.is_empty() { return Ok(Vec::new()); }
         /// What a part says about following a series up.
         struct Part { published: Option<i64>, sort_at: Option<i64>, held: bool, open: bool }
-        let (by_channel, mut rows, parts) = {
+        let (wanted, channels, parts) = {
             let conn = self.conn.lock().unwrap();
-            let mut by_channel: HashMap<String, Vec<String>> = HashMap::new();
+            let mut wanted: Vec<(String, String)> = Vec::new();
             for chunk in ids.chunks(HYDRATE_BATCH) {
                 let holes = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
                 let mut st = conn.prepare(
@@ -2962,15 +3012,13 @@ impl Db {
                 let found = st.query_map(rusqlite::params_from_iter(chunk), |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })?;
-                for row in found {
-                    let (id, channel) = row?;
-                    by_channel.entry(channel).or_default().push(id);
-                }
+                for row in found { wanted.push(row?); }
             }
-            let mut rows = HashMap::new();
+            let mut channels = Vec::new();
             let mut parts = HashMap::new();
-            for channel in by_channel.keys() {
-                rows.insert(channel.clone(), channel_rows(&conn, channel)?.0);
+            let on = wanted.iter().map(|(_, channel)| channel.clone());
+            for channel in channel_clusters(&conn, on)?.into_iter().flatten() {
+                channels.push(channel_rows(&conn, &channel)?.0);
                 let mut st = conn.prepare_cached(
                     "SELECT id, published_at, sort_at, download_state, watched
                      FROM videos WHERE channel_id=?1 AND status='ready'")?;
@@ -2991,7 +3039,7 @@ impl Db {
                     parts.insert(id, part);
                 }
             }
-            (by_channel, rows, parts)
+            (wanted, channels, parts)
         };
 
         // Download N parts' order, which is the order the series bands draw.
@@ -3001,51 +3049,49 @@ impl Db {
             let sort_at = p.and_then(|p| p.sort_at);
             (published.is_none(), published, sort_at.is_none(), sort_at, id.to_string())
         };
+        // Each part's names, its current title first, as the card names them.
+        let names: HashMap<String, Vec<String>> = channels
+            .iter()
+            .flatten()
+            .map(|e: &siblings::Entry| {
+                let was = e.former_titles.iter().filter(|t| **t != e.title).cloned();
+                (e.id.clone(), std::iter::once(e.title.clone()).chain(was).collect())
+            })
+            .collect();
+        let cards = siblings::Cards::new(channels);
         let mut out = Vec::new();
-        for (channel, wanted) in by_channel {
-            let Some(entries) = rows.remove(&channel) else { continue };
-            // Each part's names, its current title first, as the card names them.
-            let names: HashMap<String, Vec<String>> = entries
-                .iter()
-                .map(|e| {
-                    let was = e.former_titles.iter().filter(|t| **t != e.title).cloned();
-                    (e.id.clone(), std::iter::once(e.title.clone()).chain(was).collect())
-                })
-                .collect();
-            let atoms = siblings::Atoms::new(entries);
-            for id in wanted {
-                let members = atoms.group_led_by(&id);
-                if members.len() < 2 { continue; }
-                let mut ordered = members.clone();
-                ordered.sort_by_cached_key(|m| order(m));
-                let position = ordered.iter().position(|m| *m == id).map_or(0, |i| i + 1);
-                // Parts that came out after the newest one you hold: a series
-                // you are behind on in the middle is a series you chose to skip
-                // parts of, and saying so would only nag.
-                let newest_held = members.iter()
+        for (id, _) in wanted {
+            let members = cards.group_led_by(&id);
+            if members.len() < 2 { continue; }
+            let mut ordered = members.clone();
+            ordered.sort_by_cached_key(|m| order(m));
+            let position = ordered.iter().position(|m| *m == id).map_or(0, |i| i + 1);
+            // Parts that came out after the newest one you hold: a series
+            // you are behind on in the middle is a series you chose to skip
+            // parts of, and saying so would only nag.
+            let newest_held = members.iter()
+                .filter_map(|m| parts.get(*m))
+                .filter(|p| p.held)
+                .filter_map(|p| p.published)
+                .max();
+            let fresh = match newest_held {
+                Some(held) => members.iter()
                     .filter_map(|m| parts.get(*m))
-                    .filter(|p| p.held)
-                    .filter_map(|p| p.published)
-                    .max();
-                let fresh = match newest_held {
-                    Some(held) => members.iter()
-                        .filter_map(|m| parts.get(*m))
-                        .filter(|p| p.open && p.published.is_some_and(|at| at > held))
-                        .count(),
-                    None => 0,
-                };
-                let part_names: Vec<Vec<&str>> = members
-                    .iter()
-                    .map(|m| names.get(*m).map(|n| n.iter().map(String::as_str).collect()).unwrap_or_default())
-                    .collect();
-                out.push(DownloadSeries {
-                    video_id: id.clone(),
-                    stem: siblings::series_stem(&part_names),
-                    position: position as u32,
-                    parts: members.len() as u32,
-                    fresh: fresh as u32,
-                });
-            }
+                    .filter(|p| p.open && p.published.is_some_and(|at| at > held))
+                    .count(),
+                None => 0,
+            };
+            let part_names: Vec<Vec<&str>> = members
+                .iter()
+                .map(|m| names.get(*m).map(|n| n.iter().map(String::as_str).collect()).unwrap_or_default())
+                .collect();
+            out.push(DownloadSeries {
+                video_id: id.clone(),
+                stem: siblings::series_stem(&part_names),
+                position: position as u32,
+                parts: members.len() as u32,
+                fresh: fresh as u32,
+            });
         }
         Ok(out)
     }
@@ -5216,14 +5262,140 @@ mod tests {
         assert_eq!(got, vec!["a", "b", "c", "e"]);
     }
 
-    #[test]
-    fn marking_is_refused_across_channels() {
+    /// A series that moved: parts 1-3 on UC1, 4-5 renamed on UC2, and a stranger
+    /// on each. `mark`ing p1 and q4 joins the two halves.
+    fn moved_series() -> Db {
         let d = db();
-        titled(&d, "UC1", &[("a", "Alpha")]);
-        titled(&d, "UC2", &[("b", "Bravo")]);
-        let err = mark(&d, &["a", "b"]).unwrap_err().to_string();
-        assert!(err.contains("same channel"), "{err}");
-        assert_eq!(key_of(&d, "a"), None);
+        titled(&d, "UC1", &[
+            ("p1", "The Blackwood Tapes"), ("p2", "The Blackwood Tapes Part 2"),
+            ("p3", "The Blackwood Tapes Part 3"), ("x1", "Something Else Entirely"),
+        ]);
+        titled(&d, "UC2", &[
+            ("q4", "Return To Hollow Creek Part 4"), ("q5", "Return To Hollow Creek Part 5"),
+            ("x2", "Cooking With Fire"),
+        ]);
+        d
+    }
+
+    fn sorted_siblings(d: &Db, id: &str) -> Vec<String> {
+        let mut got = siblings_of(d, id);
+        got.sort();
+        got
+    }
+
+    #[test]
+    fn marking_across_channels_joins_the_two_cards_whole() {
+        let d = moved_series();
+        assert_eq!(sorted_siblings(&d, "p1"), ["p1", "p2", "p3"]);
+        assert_eq!(mark(&d, &["p1", "q4"]).unwrap(), 2, "only the cards' leaders are stamped");
+
+        for id in ["p1", "p2", "p3", "q4", "q5"] {
+            assert_eq!(sorted_siblings(&d, id), ["p1", "p2", "p3", "q4", "q5"], "from {id}");
+        }
+        assert_eq!(sorted_siblings(&d, "x1"), ["x1"]);
+        let mut sizes: Vec<usize> =
+            grouped(&d, &VideoFilter::default()).into_iter().map(|(_, n)| n).collect();
+        sizes.sort();
+        assert_eq!(sizes, [1, 1, 5]);
+    }
+
+    #[test]
+    fn a_later_part_on_either_channel_lands_on_the_joined_card() {
+        let d = moved_series();
+        mark(&d, &["p1", "q4"]).unwrap();
+        titled(&d, "UC1", &[("p9", "The Blackwood Tapes Part 9")]);
+        titled(&d, "UC2", &[("q6", "Return To Hollow Creek Part 6")]);
+        let all = ["p1", "p2", "p3", "p9", "q4", "q5", "q6"];
+        assert_eq!(sorted_siblings(&d, "p9"), all);
+        assert_eq!(sorted_siblings(&d, "q6"), all);
+    }
+
+    #[test]
+    fn titles_alone_never_join_two_channels() {
+        // Not even beside a hand mark tying the same two channels together.
+        let d = moved_series();
+        titled(&d, "UC2", &[("same", "The Blackwood Tapes Part 4")]);
+        assert_eq!(sorted_siblings(&d, "p1"), ["p1", "p2", "p3"]);
+        mark(&d, &["x1", "x2"]).unwrap();
+        assert_eq!(sorted_siblings(&d, "p1"), ["p1", "p2", "p3"]);
+        assert_eq!(sorted_siblings(&d, "same"), ["same"]);
+    }
+
+    #[test]
+    fn a_channel_pick_shows_the_joined_card_whole() {
+        let d = moved_series();
+        mark(&d, &["p1", "q4"]).unwrap();
+        let f = VideoFilter { channel_ids: vec!["UC2".into()], ..Default::default() };
+        let mut got = grouped(&d, &f);
+        got.sort();
+        assert_eq!(got, [("q5".to_string(), 5), ("x2".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_series_can_run_over_three_channels() {
+        let d = moved_series();
+        titled(&d, "UC3", &[("r7", "Night Shift Seven"), ("r8", "Night Shift Seven Part 8")]);
+        mark(&d, &["p1", "q4"]).unwrap();
+        // Another part of the second half carries the second link, so the third
+        // channel is reached through a card and not through one shared key.
+        mark(&d, &["q5", "r7"]).unwrap();
+        assert_ne!(key_of(&d, "q4"), key_of(&d, "q5"));
+        let all = ["p1", "p2", "p3", "q4", "q5", "r7", "r8"];
+        assert_eq!(sorted_siblings(&d, "p3"), all);
+        assert_eq!(sorted_siblings(&d, "r8"), all);
+    }
+
+    #[test]
+    fn unlinking_either_half_takes_the_channels_apart() {
+        for id in ["p1", "q4"] {
+            let d = moved_series();
+            mark(&d, &["p1", "q4"]).unwrap();
+            d.unlink_siblings(id).unwrap();
+            assert_eq!(sorted_siblings(&d, "p1"), ["p1", "p2", "p3"]);
+            assert_eq!(sorted_siblings(&d, "q4"), ["q4", "q5"]);
+        }
+    }
+
+    #[test]
+    fn hiding_a_joined_series_hides_both_halves_and_what_joins_either() {
+        let d = moved_series();
+        mark(&d, &["p1", "q4"]).unwrap();
+        assert_eq!(d.set_series_hidden("p3", true).unwrap().len(), 5);
+        titled(&d, "UC2", &[("q6", "Return To Hollow Creek Part 6")]);
+        assert_eq!(d.hide_series_arrivals().unwrap(), ["q6"]);
+        assert_eq!(d.set_series_hidden("q6", false).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn an_arrival_on_a_channel_holding_no_mark_follows_the_joined_series() {
+        // The marks all sit on UC1: UC2 is read only because a key ties it there.
+        let d = moved_series();
+        d.set_series_hidden("p1", true).unwrap();
+        d.set_series_auto_download("p1", true).unwrap();
+        d.conn.lock().unwrap().execute(
+            "UPDATE videos SET sibling_group='k' WHERE id IN ('p1','q4')", []).unwrap();
+        titled(&d, "UC2", &[("q6", "Return To Hollow Creek Part 6")]);
+        d.conn.lock().unwrap().execute(
+            "UPDATE videos SET first_seen_at=first_seen_at+60 WHERE id='q6'", []).unwrap();
+        assert!(d.hide_series_arrivals().unwrap().contains(&"q6".to_string()));
+        assert!(d.mark_series_auto_download_arrivals().unwrap().contains(&"q6".to_string()));
+    }
+
+    #[test]
+    fn auto_download_switches_on_and_off_over_both_halves() {
+        let d = moved_series();
+        mark(&d, &["p1", "q4"]).unwrap();
+        assert_eq!(d.set_series_auto_download("q5", true).unwrap().len(), 5);
+        assert_eq!(d.set_series_auto_download("p2", false).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_download_knows_its_place_in_a_joined_series() {
+        let d = moved_series();
+        mark(&d, &["p1", "q4"]).unwrap();
+        let got = d.download_series(&["q5".into(), "x1".into()]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].video_id.as_str(), got[0].parts), ("q5", 5));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import { thumbSrc } from "../api";
-import { formatDate, formatRelative, latestPublished, seriesRuntime } from "../format";
+import { channelNames, formatDate, formatRelative, latestPublished, seriesRuntime } from "../format";
 import { IconAutoDownload, IconSeries, IconWatchLater } from "./Icons";
 import type { CardMark } from "../marking";
 import type { Video, VideoGroup } from "../types";
@@ -34,6 +34,7 @@ interface Props {
 export default memo(function SeriesCard({ group, onOpen, onContextMenu, mark }: Props) {
   const leader = group.videos[0];
   const parts = group.videos.length;
+  const channels = channelNames(group.videos);
   const watched = group.videos.filter((v) => v.watched).length;
   const unwatched = parts - watched;
   // A series you have finished dims exactly as a finished video does. It takes
@@ -171,8 +172,8 @@ export default memo(function SeriesCard({ group, onOpen, onContextMenu, mark }: 
       <div className="card-body">
         <h3 className="card-title" title={title}>{title}</h3>
         <div className="card-meta">
-          <span className="card-channel" title={leader.channel_title}>
-            {leader.channel_title}
+          <span className="card-channel" title={channels}>
+            {channels}
           </span>
           <span className="dot" aria-hidden="true">·</span>
           {/* The newest part's date, not the leader's: it is the part that put

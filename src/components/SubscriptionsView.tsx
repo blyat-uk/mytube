@@ -11,7 +11,7 @@ import { useFeedStats } from "./stats/useFeedStats";
 import { useToast } from "./Toast";
 import { api, errText } from "../api";
 import { useDownloadEvents } from "../events";
-import { hasDownloadedFile, seriesRuntime, videoUrl, type CardAction, type TileAction } from "../format";
+import { channelNames, hasDownloadedFile, seriesRuntime, videoUrl, type CardAction, type TileAction } from "../format";
 import type { CardAsk } from "./VideoCard";
 import {
   IconAutoDownload, IconChannel, IconCustomDownload, IconDelete, IconDownload, IconExternal,
@@ -90,6 +90,8 @@ export interface SeriesTally {
   parts: number;
   runtime: string;
   unknown: number;
+  /** Every channel it is on, worded. */
+  channel: string;
 }
 
 /** Where a call stands: "busy" disables its button, "slow" spins its glyph too. */
@@ -380,7 +382,10 @@ export default function SubscriptionsView(p: Props) {
     // so nothing is said until it is.
     if (!showing) return;
     const videos = groups.flatMap((g) => g.videos);
-    onSeriesTally({ parts: videos.length, ...seriesRuntime(videos) });
+    onSeriesTally({
+      parts: videos.length, ...seriesRuntime(videos),
+      channel: channelNames(videos) || siblingOf.channel_title,
+    });
   }, [siblingOf, groups, showing, onSeriesTally]);
 
   /**
@@ -656,9 +661,8 @@ export default function SubscriptionsView(p: Props) {
       () => ({
         mark: (ids: string[]) => void markSiblings(ids),
         confirmDrop: setDropped,
-        refuse: (message: string) => toast.error(message),
       }),
-      [markSiblings, toast],
+      [markSiblings],
     ),
   );
 
@@ -1001,7 +1005,7 @@ export default function SubscriptionsView(p: Props) {
           icon: <IconAutoDownload on />,
           onSelect: () => setSeriesAutoDownload(card, false),
         });
-      } else if (p.pickableChannels.has(video.channel_id)) {
+      } else if (card.videos.some((v) => p.pickableChannels.has(v.channel_id))) {
         series.push({
           label: "Auto-download new parts",
           icon: <IconAutoDownload />,
@@ -1187,7 +1191,7 @@ export default function SubscriptionsView(p: Props) {
   const due = openGroup?.videos.filter(downloadable).length ?? 0;
   const marked = openGroup?.videos.some((v) => v.series_hidden) ?? false;
   const autoDownload = openGroup?.videos.some((v) => v.series_auto_download) ?? false;
-  const autoAvailable = openGroup ? p.pickableChannels.has(openGroup.videos[0].channel_id) : false;
+  const autoAvailable = openGroup?.videos.some((v) => p.pickableChannels.has(v.channel_id)) ?? false;
   const downloading = leaderId ? callState(`series-download:${leaderId}`) : "idle";
   const hiding = leaderId ? callState(`series-hidden:${leaderId}`) : "idle";
   const autoing = leaderId ? callState(`series-auto:${leaderId}`) : "idle";

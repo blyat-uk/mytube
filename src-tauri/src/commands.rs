@@ -650,7 +650,7 @@ pub async fn list_video_groups(
 /// Marks videos siblings by hand, for a series whose titles no matcher could
 /// ever join -- a renamed follow-up, most often. Returns the finished group's
 /// size, which can exceed what was sent: marking across two hand-built groups
-/// merges both. Refused across channels.
+/// merges both. They may be on different channels.
 #[tauri::command]
 pub async fn mark_siblings(video_ids: Vec<String>, state: State<'_, Arc<AppState>>) -> R<usize> {
     db_blocking(&state, move |db| db.mark_siblings(&video_ids)).await
