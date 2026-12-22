@@ -5521,9 +5521,9 @@ INSERT INTO videos
   (id,channel_id,title,description,thumb_url,thumb_path,published_at,sort_at,feed_rank,
    added_manually,duration_secs,view_count,status,hidden,watched,watched_at,
    download_state,download_error,file_path,downloaded_at,first_seen_at,sibling_group,
-   series_hidden,part_links,part_links_refused)
+   series_hidden,part_links,part_links_refused,watch_later)
 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,
-        ?25)
+        ?25,?26)
 ON CONFLICT(id) DO UPDATE SET
   channel_id=excluded.channel_id, title=excluded.title, description=excluded.description,
   part_links=excluded.part_links, part_links_refused=excluded.part_links_refused,
@@ -5536,6 +5536,7 @@ ON CONFLICT(id) DO UPDATE SET
   download_error=excluded.download_error, file_path=excluded.file_path,
   downloaded_at=excluded.downloaded_at, first_seen_at=excluded.first_seen_at,
   sibling_group=excluded.sibling_group, series_hidden=excluded.series_hidden,
+  watch_later=excluded.watch_later,
   download_quality=CASE excluded.download_state WHEN 'none' THEN NULL
                         ELSE download_quality END";
 
@@ -5561,6 +5562,11 @@ ON CONFLICT(id) DO UPDATE SET
 /// `series_hidden` is lifted like `hidden` and apart from it: an archive part
 /// un-hidden on its own still carries its series' mark, and a part hidden on
 /// its own carries none, so neither flag can stand in for the other.
+///
+/// `watch_later` is lifted only where the two agree on `watched`: a mark on a
+/// video watched here is one the watch already cleared, and a mark here on a
+/// video the archive watched is cleared by that watch (`WATCH_LATER_TRIGGERS`,
+/// which fires on the lifted `watched` since a merge writes no stamp).
 ///
 /// `part_links_refused` is lifted the same way: an unlink made on either
 /// machine is the user's word that no description may place that video.
@@ -5590,10 +5596,12 @@ UPDATE videos SET
   series_hidden  = MAX(series_hidden, ?11),
   description    = COALESCE(description, ?12),
   part_links     = CASE WHEN description IS NULL THEN ?13 ELSE part_links END,
-  part_links_refused = MAX(part_links_refused, ?14)
+  part_links_refused = MAX(part_links_refused, ?14),
+  watch_later    = CASE WHEN watched = ?2 THEN MAX(watch_later, ?15) ELSE watch_later END
 WHERE id = ?1
   AND ( watched < ?2
      OR part_links_refused < ?14
+     OR (watched = ?2 AND watch_later < ?15)
      OR (description IS NULL AND ?12 IS NOT NULL)
      OR hidden < ?3
      OR series_hidden < ?11
@@ -5830,7 +5838,7 @@ impl Db {
                             v.download_state.as_str(), v.file_path, v.downloaded_at,
                             v.series_hidden as i64, v.description,
                             part_links::derive(v.description.as_deref(), &v.id),
-                            v.part_links_refused as i64],
+                            v.part_links_refused as i64, v.watch_later as i64],
                 )?;
             } else {
                 tx.execute(
@@ -5843,7 +5851,7 @@ impl Db {
                             v.file_path, v.downloaded_at, v.first_seen_at, v.sibling_group,
                             v.series_hidden as i64,
                             part_links::derive(v.description.as_deref(), &v.id),
-                            v.part_links_refused as i64],
+                            v.part_links_refused as i64, v.watch_later as i64],
                 )?;
                 if existed { report.videos_updated += 1 } else { report.videos_added += 1 }
             }
@@ -6313,6 +6321,52 @@ mod import_tests {
         assert!(b.series_hidden, "true survives an incoming false");
         assert!(!a.hidden, "the mark is lifted on its own, never the hide with it");
         assert_eq!(report.videos_updated, 1, "only 'a' actually moved");
+    }
+
+    #[test]
+    fn merging_lifts_a_watch_later_mark_only_where_both_agree_on_watched() {
+        let d = db();
+        let ids = ["fresh", "seen_here", "seen_there", "kept"];
+        let local: Vec<Video> = ids.iter().map(|id| video(id, "UC1", "One")).collect();
+        seed(&d, &[chan("UC1", "One")], &local);
+        d.set_watched("seen_here", true).unwrap();
+        d.set_watch_later("seen_there", true).unwrap();
+        d.set_watch_later("kept", true).unwrap();
+
+        let saved = |id: &str| Video { watch_later: true, ..video(id, "UC1", "One") };
+        d.apply_import(
+            &[chan("UC1", "One")],
+            &[saved("fresh"), saved("seen_here"),
+              Video { watched: true, watched_at: Some(5), ..video("seen_there", "UC1", "One") },
+              video("kept", "UC1", "One")],
+            &HashMap::new(), ImportMode::Merge, &[],
+        ).unwrap();
+
+        let got = |id: &str| {
+            let v = d.get_video(id).unwrap().unwrap();
+            (v.watched, v.watch_later)
+        };
+        assert_eq!(got("fresh"), (false, true), "lifted");
+        assert_eq!(got("seen_here"), (true, false), "watched here: no mark comes back");
+        assert_eq!(got("seen_there"), (true, false), "watched in the archive: the watch clears it");
+        assert_eq!(got("kept"), (false, true), "never lowered");
+    }
+
+    #[test]
+    fn replacing_applies_a_watch_later_mark_verbatim_a_rewatch_included() {
+        let d = db();
+        seed(&d, &[chan("UC1", "One")], &[video("a", "UC1", "One"), video("b", "UC1", "One")]);
+        d.set_watch_later("b", true).unwrap();
+        d.apply_import(
+            &[chan("UC1", "One")],
+            &[Video { watched: true, watched_at: Some(5), watch_later: true,
+                      ..video("a", "UC1", "One") },
+              video("b", "UC1", "One")],
+            &HashMap::new(), ImportMode::Replace, &archive(&["UC1"]),
+        ).unwrap();
+        let a = d.get_video("a").unwrap().unwrap();
+        assert!(a.watched && a.watch_later, "a rewatch arrives as it was saved");
+        assert!(!d.get_video("b").unwrap().unwrap().watch_later);
     }
 
     #[test]

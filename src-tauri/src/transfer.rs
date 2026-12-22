@@ -158,6 +158,10 @@ struct ArchiveVideo {
     /// `series_hidden`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     part_links_refused: bool,
+    /// Saved to watch later (DB v21). Left out while false, as
+    /// `part_links_refused` is; no new `FORMAT`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    watch_later: bool,
     /// Every other name the video has carried (DB v12, `video_titles`), so a
     /// series bond the old name made survives the trip. Left out when empty --
     /// nearly every row -- so a library with no renames writes exactly the
@@ -335,6 +339,7 @@ impl ArchiveVideo {
             sibling_group: v.sibling_group.clone(),
             series_hidden: v.series_hidden,
             part_links_refused: v.part_links_refused,
+            watch_later: v.watch_later,
             // Not a column of `Video`: `write_archive` fills it from the names
             // it was handed alongside.
             former_titles: Vec::new(),
@@ -372,7 +377,7 @@ impl ArchiveVideo {
             series_hidden: self.series_hidden,
             part_links_refused: self.part_links_refused,
             series_auto_download: false,
-            watch_later: false,
+            watch_later: self.watch_later,
             part_linked: false,
         }
     }
@@ -1348,6 +1353,26 @@ mod tests {
         let p = prepare_import_in(&refused, &["UC1".into()], false,
                                   &dirs_in(&tmp.path().join("cfg")), &noop).unwrap();
         assert!(p.videos[0].part_links_refused);
+    }
+
+    #[test]
+    fn a_watch_later_mark_travels_and_is_left_out_when_unset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dl = tmp.path().join("dl");
+        std::fs::create_dir_all(&dl).unwrap();
+        let plain = tmp.path().join("plain.zip");
+        write_archive(&plain, &[channel("UC1", "Chan")], &[video("v1", "UC1")], &HashMap::new(),
+                      &settings_with_download_dir(&dl), false, &noop).unwrap();
+        assert!(!raw_manifest(&plain).contains("watch_later"),
+                "a library with no marks writes the manifest it always did");
+
+        let saved = tmp.path().join("saved.zip");
+        let v = Video { watch_later: true, ..video("v1", "UC1") };
+        write_archive(&saved, &[channel("UC1", "Chan")], &[v], &HashMap::new(),
+                      &settings_with_download_dir(&dl), false, &noop).unwrap();
+        let p = prepare_import_in(&saved, &["UC1".into()], false,
+                                  &dirs_in(&tmp.path().join("cfg")), &noop).unwrap();
+        assert!(p.videos[0].watch_later);
     }
 
     fn raw_manifest(path: &Path) -> String {
