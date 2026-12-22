@@ -133,6 +133,14 @@ pub struct ApplyReport {
 /// That is the property sync stands on: two machines that have seen the same
 /// slots hold the same library, however their pulls interleaved.
 ///
+/// One rule ties two pairs together and bends the middle promise: a watch
+/// clears the watch-later mark it overtakes ([`merge_video`]). A stage that
+/// sees the mark and the watch writes the clear down as a stamped value, which
+/// a later stage keeps even when the watch itself has since been taken back,
+/// while a merge of everything at once no longer sees that watch and keeps the
+/// mark. The stamped clear wins the next exchange, so machines that part this
+/// way meet again one round later; order and idempotence still hold.
+///
 /// The result belongs to no one machine, so its `machine_name` is empty.
 pub fn merge<'a, I>(snapshots: I) -> Snapshot
 where
@@ -211,7 +219,8 @@ pub(crate) fn merge_channel(copies: &[&SyncChannel]) -> SyncChannel {
 /// watched it before the mark reached it never cleared anything: so a merged
 /// watch at or after the merged mark clears it here, dated by that watch. A
 /// mark made after the watch is a rewatch and stays. Both sides of the rule
-/// are winners already, so it settles the same way in any order. The local
+/// are winners already, so one call settles the same way in any order;
+/// merging in stages can part from merging at once, as [`merge`] says. The local
 /// half is `WATCH_LATER_TRIGGERS`, which leaves an apply alone.
 pub(crate) fn merge_video(copies: &[&SyncVideo]) -> SyncVideo {
     let meta = winner(copies, |v| {
@@ -325,6 +334,24 @@ mod tests {
         let m = one(seen(10), saved(20));
         assert!(m.watched && m.watch_later);
         assert_eq!(one(saved(20), seen(10)), m);
+    }
+
+    #[test]
+    fn a_mark_a_watch_cleared_stays_cleared_merged_in_stages_and_settles_in_one_exchange() {
+        // A saved it at 10; B watched it at 20, never having seen the mark; C
+        // took B's watch back at 30, never having seen the mark either.
+        let took_back = SyncVideo { watched_changed_at: Some(30), ..vid("a") };
+        let staged = one(one(saved(10), seen(20)), took_back.clone());
+        assert!(!staged.watched && !staged.watch_later, "the watch at 20 cleared it for good");
+        // All at once, the watch that cleared it is already gone and the mark
+        // stands: the one way the watch-later rule parts stages from the whole.
+        let whole = merge(&[videos(vec![saved(10)]), videos(vec![seen(20)]), videos(vec![took_back])])
+            .videos.remove(0);
+        assert!(whole.watch_later);
+        // The staged copy's clear is a stamped value, so one more exchange
+        // brings both to it.
+        assert_eq!(one(whole.clone(), staged.clone()), staged);
+        assert_eq!(one(staged.clone(), whole), staged);
     }
 
     #[test]

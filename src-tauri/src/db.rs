@@ -5735,10 +5735,12 @@ ON CONFLICT(id) DO UPDATE SET
 /// un-hidden on its own still carries its series' mark, and a part hidden on
 /// its own carries none, so neither flag can stand in for the other.
 ///
-/// `watch_later` is lifted only where the two agree on `watched`: a mark on a
-/// video watched here is one the watch already cleared, and a mark here on a
-/// video the archive watched is cleared by that watch (`WATCH_LATER_TRIGGERS`,
-/// which fires on the lifted `watched` since a merge writes no stamp).
+/// `watch_later` is lifted only where neither side has watched the video: a
+/// mark on a video watched here is one the watch here already cleared -- an
+/// archived rewatch included, since the archive is the older word -- and a
+/// mark here on a video the archive watched is cleared by that watch
+/// (`WATCH_LATER_TRIGGERS`, which fires on the lifted `watched` since a merge
+/// writes no stamp).
 ///
 /// `part_links_refused` is lifted the same way: an unlink made on either
 /// machine is the user's word that no description may place that video.
@@ -5769,11 +5771,12 @@ UPDATE videos SET
   description    = COALESCE(description, ?12),
   part_links     = CASE WHEN description IS NULL THEN ?13 ELSE part_links END,
   part_links_refused = MAX(part_links_refused, ?14),
-  watch_later    = CASE WHEN watched = ?2 THEN MAX(watch_later, ?15) ELSE watch_later END
+  watch_later    = CASE WHEN watched = 0 AND ?2 = 0 THEN MAX(watch_later, ?15)
+                        ELSE watch_later END
 WHERE id = ?1
   AND ( watched < ?2
      OR part_links_refused < ?14
-     OR (watched = ?2 AND watch_later < ?15)
+     OR (watched = 0 AND ?2 = 0 AND watch_later < ?15)
      OR (description IS NULL AND ?12 IS NOT NULL)
      OR hidden < ?3
      OR series_hidden < ?11
@@ -6496,12 +6499,13 @@ mod import_tests {
     }
 
     #[test]
-    fn merging_lifts_a_watch_later_mark_only_where_both_agree_on_watched() {
+    fn merging_lifts_a_watch_later_mark_only_where_neither_side_watched_it() {
         let d = db();
-        let ids = ["fresh", "seen_here", "seen_there", "kept"];
+        let ids = ["fresh", "seen_here", "seen_there", "kept", "rewatch_there"];
         let local: Vec<Video> = ids.iter().map(|id| video(id, "UC1", "One")).collect();
         seed(&d, &[chan("UC1", "One")], &local);
         d.set_watched("seen_here", true).unwrap();
+        d.set_watched("rewatch_there", true).unwrap();
         d.set_watch_later("seen_there", true).unwrap();
         d.set_watch_later("kept", true).unwrap();
 
@@ -6510,7 +6514,9 @@ mod import_tests {
             &[chan("UC1", "One")],
             &[saved("fresh"), saved("seen_here"),
               Video { watched: true, watched_at: Some(5), ..video("seen_there", "UC1", "One") },
-              video("kept", "UC1", "One")],
+              video("kept", "UC1", "One"),
+              Video { watched: true, watched_at: Some(5), watch_later: true,
+                      ..video("rewatch_there", "UC1", "One") }],
             &HashMap::new(), ImportMode::Merge, &[],
         ).unwrap();
 
@@ -6522,6 +6528,8 @@ mod import_tests {
         assert_eq!(got("seen_here"), (true, false), "watched here: no mark comes back");
         assert_eq!(got("seen_there"), (true, false), "watched in the archive: the watch clears it");
         assert_eq!(got("kept"), (false, true), "never lowered");
+        assert_eq!(got("rewatch_there"), (true, false),
+                   "an archived rewatch does not come back over a watch here");
     }
 
     #[test]
