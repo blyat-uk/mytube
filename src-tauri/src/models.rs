@@ -246,6 +246,10 @@ pub struct Video {
     /// snapshot carries it. See `Db::set_series_auto_download`.
     #[serde(default)]
     pub series_auto_download: bool,
+    /// Saved to watch later (v21). Watching it clears the mark for good; see
+    /// `WATCH_LATER_TRIGGERS`. Synced and exported like `series_hidden`.
+    #[serde(default)]
+    pub watch_later: bool,
     /// Computed, never stored: a description link of its own put it on its
     /// card, so "Unlink from siblings" applies though nothing was marked by
     /// hand. Filled by the feed's readers (`list_videos`,
@@ -334,6 +338,11 @@ pub struct VideoFilter {
     /// no mark can go on downloading out of sight. `list_videos` ignores it.
     #[serde(default)]
     pub auto_downloading: bool,
+    /// Keep just what is saved to watch later. Ungrouped, the marked videos;
+    /// grouped, every card with a marked part, counted over the whole group
+    /// like `min_parts`, so a series' other parts still ride along.
+    #[serde(default)]
+    pub watch_later: bool,
     pub search: Option<String>,
     /// Id of the video whose siblings to show. When set it replaces every other
     /// filter above: the point of the view is the whole series, so a watched,
@@ -356,6 +365,7 @@ impl Default for VideoFilter {
             min_length: 0,
             in_progress: false,
             auto_downloading: false,
+            watch_later: false,
             search: None,
             sibling_of: None,
             sort: SortOrder::Newest,

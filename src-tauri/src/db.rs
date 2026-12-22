@@ -52,7 +52,7 @@ CREATE INDEX IF NOT EXISTS idx_videos_channel ON videos(channel_id, published_at
 "#;
 
 /// Current schema version. Bump and add a step below when the schema changes.
-const SCHEMA_VERSION: i64 = 20;
+const SCHEMA_VERSION: i64 = 21;
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let mut st = conn.prepare(&format!("PRAGMA table_info({table})"))?;
@@ -305,6 +305,19 @@ fn migrate(conn: &Connection) -> Result<()> {
     // and that removal has to travel as a deleted row's does.
     if version < 20 {
         conn.execute_batch(UNSUBSCRIBE_TRIGGER)?;
+    }
+
+    // v21: saved to watch later. Stamped by trigger like `series_hidden`, so
+    // it syncs; watching the video clears it (`WATCH_LATER_TRIGGERS`). Nothing
+    // to seed: every existing row is 0.
+    if version < 21 {
+        for column in ["watch_later INTEGER NOT NULL DEFAULT 0", "watch_later_changed_at INTEGER"] {
+            let name = column.split_whitespace().next().unwrap();
+            if !column_exists(conn, "videos", name)? {
+                conn.execute(&format!("ALTER TABLE videos ADD COLUMN {column}"), [])?;
+            }
+        }
+        conn.execute_batch(WATCH_LATER_TRIGGERS)?;
     }
 
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -595,6 +608,42 @@ BEGIN
 END;
 ";
 
+/// The v21 stamp on the watch-later mark, kept exactly like
+/// `SERIES_HIDDEN_TRIGGERS`, and the rule that watching a video clears it for
+/// good -- here rather than in `Db::set_watched` so every path that watches a
+/// video obeys it: the menu, a transfer import, `scripts/`.
+///
+/// Not a sync apply, though, which is what the `watched_changed_at` guard
+/// tells apart: an apply writes the stamp it merged, a watch here leaves the
+/// stamp to `sync_watched_changed`. The merge has already settled the pair
+/// (`snapshot::merge_video`) -- including a mark made after the watch, a
+/// rewatch, that this trigger would wrongly take. `NEW.watch_later =
+/// OLD.watch_later` leaves alone a write that sets both at once (a transfer
+/// Replace of a rewatch). Clearing is an ordinary change of the mark, so
+/// `sync_watch_later_changed` stamps it now and it travels.
+const WATCH_LATER_TRIGGERS: &str = "
+CREATE TRIGGER IF NOT EXISTS sync_watch_later_changed AFTER UPDATE OF watch_later ON videos
+WHEN NEW.watch_later IS NOT OLD.watch_later
+ AND NEW.watch_later_changed_at IS OLD.watch_later_changed_at
+BEGIN
+  UPDATE videos SET watch_later_changed_at = CAST(strftime('%s','now') AS INTEGER)
+   WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS sync_watch_later_inserted AFTER INSERT ON videos
+WHEN NEW.watch_later <> 0 AND NEW.watch_later_changed_at IS NULL
+BEGIN
+  UPDATE videos SET watch_later_changed_at = CAST(strftime('%s','now') AS INTEGER)
+   WHERE rowid = NEW.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS watch_later_cleared_by_watch AFTER UPDATE OF watched ON videos
+WHEN OLD.watched = 0 AND NEW.watched <> 0 AND NEW.watch_later <> 0
+ AND NEW.watch_later = OLD.watch_later
+ AND NEW.watched_changed_at IS OLD.watched_changed_at
+BEGIN
+  UPDATE videos SET watch_later = 0 WHERE rowid = NEW.rowid;
+END;
+";
+
 /// The v14 stamp on the remembered unlink, kept exactly like
 /// `SERIES_HIDDEN_TRIGGERS`.
 const PART_LINKS_REFUSED_TRIGGERS: &str = "
@@ -733,7 +782,8 @@ fn channel_rows(
         let (id, title, secs, group, watched, links, refused, auto, sort_at) = row?;
         // A row whose duration has not resolved yet contributes nothing to its
         // series rather than dropping the series out of the ordering.
-        facts.insert(id.clone(), PartFacts { secs: secs.unwrap_or(0), watched, auto, sort_at });
+        facts.insert(id.clone(),
+                     PartFacts { secs: secs.unwrap_or(0), watched, auto, sort_at, later: false });
         let former_titles = former.remove(&id).unwrap_or_default();
         entries.push(siblings::Entry { id, title, former_titles, group, links, refused });
     }
@@ -798,6 +848,11 @@ struct PartFacts {
     watched: bool,
     auto: bool,
     sort_at: Option<i64>,
+    /// Saved to watch later, for the "Watch later" filter's whole-group test.
+    /// Not read by [`channel_rows`], which the v16 migration step runs before
+    /// v21 adds the column: [`WalkRows::read`] fills it in, and only when the
+    /// filter is on.
+    later: bool,
 }
 
 /// The feed query, ordered but unpaged: `list_videos` bolts `LIMIT`/`OFFSET`
@@ -861,6 +916,9 @@ fn feed_where(
         if !f.show_hidden { sql.push_str(" AND v.hidden=0"); }
         if f.hide_watched { sql.push_str(" AND v.watched=0"); }
         if f.downloaded_only { sql.push_str(" AND v.download_state='done'"); }
+        // Ungrouped only: the grouped walk reads its seeds with this off
+        // (`WalkRows::read`) and keeps every card a marked part is on.
+        if f.watch_later { sql.push_str(" AND v.watch_later<>0"); }
         // A lone video's own length. The grouped walk measures a whole card
         // instead, so it reads its seeds with this at 0 (`WalkRows::read`) and
         // applies it to the finished groups.
@@ -961,7 +1019,9 @@ impl WalkRows {
     fn read(conn: &Connection, f: &VideoFilter) -> Result<Self> {
         // The length is the card's, which only the finished walk knows: a
         // part of a long series is short on its own.
-        let seed_filter = VideoFilter { sibling_of: None, min_length: 0, ..f.clone() };
+        // So is the watch-later mark: one marked part keeps its whole card.
+        let seed_filter =
+            VideoFilter { sibling_of: None, min_length: 0, watch_later: false, ..f.clone() };
         let Some((sql, args)) = feed_query(&seed_filter, SELECT_VIDEO_IDS, Vec::new()) else {
             return Ok(Self { seeds: Vec::new(), by_channel: HashMap::new() });
         };
@@ -975,6 +1035,15 @@ impl WalkRows {
         for (_, channel) in &seeds {
             if by_channel.contains_key(channel) { continue; }
             by_channel.insert(channel.clone(), channel_rows(conn, channel)?);
+        }
+        if f.watch_later {
+            let mut st = conn.prepare_cached(
+                "SELECT id FROM videos WHERE channel_id=?1 AND watch_later<>0")?;
+            for (channel, (_, facts)) in by_channel.iter_mut() {
+                for id in st.query_map(params![channel], |r| r.get::<_, String>(0))? {
+                    if let Some(p) = facts.get_mut(&id?) { p.later = true; }
+                }
+            }
         }
         Ok(Self { seeds, by_channel })
     }
@@ -2009,6 +2078,13 @@ impl Db {
             let auto = |id: &String| parts.get(id).is_some_and(|p| p.auto);
             groups.retain(|members| members.iter().any(auto));
         }
+        // "Watch later" the same way: a series saved as a whole keeps its
+        // card while any part is still marked, the parts already watched (and
+        // so cleared) and the ones that joined since riding along.
+        if f.watch_later {
+            let later = |id: &String| parts.get(id).is_some_and(|p| p.later);
+            groups.retain(|members| members.iter().any(later));
+        }
 
         // A card is ranked by something only the finished group knows, and it
         // has to happen before the page is cut, or `limit`/`offset` would page
@@ -2764,6 +2840,39 @@ impl Db {
         Ok(changed)
     }
 
+    /// Saves a video to watch later, or takes it off. Watching it takes it off
+    /// on its own (`WATCH_LATER_TRIGGERS`).
+    pub fn set_watch_later(&self, id: &str, on: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE videos SET watch_later=?2 WHERE id=?1", params![id, on as i64])?;
+        Ok(())
+    }
+
+    /// Saves the series `leader_id` leads to watch later, or takes it off, and
+    /// returns the ids of the parts whose mark changed. On marks the parts not
+    /// watched yet -- a watched part marked would be a rewatch nobody asked
+    /// for; off clears every part, a rewatch included. The card is the one
+    /// "Find siblings" opens ([`Db::sibling_ids`], lock released for the
+    /// matching). An unknown leader changes nothing.
+    pub fn set_series_watch_later(&self, leader_id: &str, on: bool) -> Result<Vec<String>> {
+        let (parts, _) = self.sibling_ids(leader_id)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut st = tx.prepare(if on {
+                "UPDATE videos SET watch_later=1 WHERE id=?1 AND watch_later=0 AND watched=0"
+            } else {
+                "UPDATE videos SET watch_later=0 WHERE id=?1 AND watch_later<>0"
+            })?;
+            for id in parts {
+                if st.execute(params![id])? > 0 { changed.push(id); }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     pub fn set_watched(&self, id: &str, watched: bool) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("UPDATE videos SET watched=?2, watched_at=?3 WHERE id=?1",
@@ -3157,7 +3266,7 @@ SELECT v.id, v.channel_id, c.title, v.title, v.description, v.thumb_url, v.thumb
        v.duration_secs, v.view_count, v.status, v.hidden,
        v.watched, v.watched_at, v.download_state, v.download_error, v.file_path,
        v.downloaded_at, v.first_seen_at, v.sibling_group, v.series_hidden,
-       v.part_links_refused, v.series_auto_download_since IS NOT NULL
+       v.part_links_refused, v.series_auto_download_since IS NOT NULL, v.watch_later
 FROM videos v JOIN channels c ON c.id = v.channel_id";
 
 /// The same shape as `SELECT_VIDEO` -- the join stays, since `By channel`
@@ -3182,6 +3291,7 @@ fn map_video(r: &Row) -> rusqlite::Result<Video> {
         series_hidden: r.get::<_, i64>(23)? != 0,
         part_links_refused: r.get::<_, i64>(24)? != 0,
         series_auto_download: r.get::<_, i64>(25)? != 0,
+        watch_later: r.get::<_, i64>(26)? != 0,
         part_linked: false,
     })
 }
@@ -5216,6 +5326,125 @@ mod tests {
         assert_eq!(cards.len(), 1, "all four hang together off the marked pair");
     }
 
+    mod watch_later {
+        use super::*;
+
+        fn later(d: &Db, id: &str) -> bool {
+            d.get_video(id).unwrap().unwrap().watch_later
+        }
+
+        fn stamp(d: &Db, id: &str) -> Option<i64> {
+            d.conn.lock().unwrap()
+                .query_row("SELECT watch_later_changed_at FROM videos WHERE id=?1", [id],
+                           |r| r.get(0))
+                .unwrap()
+        }
+
+        fn one(d: &Db) {
+            d.upsert_channel(&chan("UC1", "One")).unwrap();
+            d.insert_video_if_new(&vid("a", "UC1", Some(1))).unwrap();
+        }
+
+        #[test]
+        fn a_mark_reads_back_and_is_stamped() {
+            let d = db();
+            one(&d);
+            assert!(!later(&d, "a"));
+            assert_eq!(stamp(&d, "a"), None);
+            d.set_watch_later("a", true).unwrap();
+            assert!(later(&d, "a"));
+            assert!(stamp(&d, "a").is_some(), "a mark is a sync change");
+            d.set_watch_later("a", false).unwrap();
+            assert!(!later(&d, "a"));
+        }
+
+        #[test]
+        fn watching_clears_the_mark_and_unwatching_does_not_bring_it_back() {
+            let d = db();
+            one(&d);
+            d.set_watch_later("a", true).unwrap();
+            d.set_watched("a", true).unwrap();
+            assert!(!later(&d, "a"));
+            assert!(stamp(&d, "a").is_some(), "the clear travels like a change by hand");
+            d.set_watched("a", false).unwrap();
+            assert!(!later(&d, "a"));
+        }
+
+        #[test]
+        fn a_watched_video_can_be_marked_again_until_it_is_watched_again() {
+            let d = db();
+            one(&d);
+            d.set_watched("a", true).unwrap();
+            d.set_watch_later("a", true).unwrap();
+            assert!(later(&d, "a"), "a rewatch");
+            d.set_watched("a", false).unwrap();
+            d.set_watched("a", true).unwrap();
+            assert!(!later(&d, "a"));
+        }
+
+        #[test]
+        fn a_write_that_brings_its_own_watched_stamp_leaves_the_mark() {
+            // A sync apply: its merge already decided the pair.
+            let d = db();
+            one(&d);
+            d.set_watch_later("a", true).unwrap();
+            d.conn.lock().unwrap()
+                .execute("UPDATE videos SET watched=1, watched_changed_at=12345 WHERE id='a'", [])
+                .unwrap();
+            assert!(later(&d, "a"));
+        }
+
+        #[test]
+        fn a_series_mark_takes_the_unwatched_parts_and_clearing_takes_every_part() {
+            let d = db();
+            titled(&d, "UC1", &[
+                ("p1", "The Blackwood Tapes"),
+                ("p2", "(2) The Blackwood Tapes"),
+                ("p3", "(3) The Blackwood Tapes"),
+                ("lone", "Something Else Entirely"),
+            ]);
+            d.set_watched("p1", true).unwrap();
+            let mut on = d.set_series_watch_later("p1", true).unwrap();
+            on.sort();
+            assert_eq!(on, vec!["p2".to_string(), "p3".to_string()]);
+            assert!(!later(&d, "p1") && !later(&d, "lone"));
+
+            d.set_watch_later("p1", true).unwrap();
+            let mut off = d.set_series_watch_later("p3", false).unwrap();
+            off.sort();
+            assert_eq!(off, vec!["p1".to_string(), "p2".to_string(), "p3".to_string()]);
+            assert!(d.set_series_watch_later("nope", true).unwrap().is_empty());
+        }
+
+        #[test]
+        fn the_filter_keeps_marked_videos_ungrouped() {
+            let d = db();
+            titled(&d, "UC1", &[("a", "Alpha"), ("b", "Beta"), ("c", "Gamma")]);
+            d.set_watch_later("b", true).unwrap();
+            let f = VideoFilter { watch_later: true, ..Default::default() };
+            let got: Vec<String> = d.list_videos(&f).unwrap().into_iter().map(|v| v.id).collect();
+            assert_eq!(got, vec!["b".to_string()]);
+        }
+
+        #[test]
+        fn the_grouped_filter_keeps_a_series_with_any_part_marked_whole() {
+            let d = db();
+            titled(&d, "UC1", &[
+                ("p1", "The Blackwood Tapes"),
+                ("p2", "(2) The Blackwood Tapes"),
+                ("p3", "(3) The Blackwood Tapes"),
+                ("lone", "Something Else Entirely"),
+                ("kept", "A Different Story"),
+            ]);
+            d.set_watch_later("p2", true).unwrap();
+            d.set_watch_later("kept", true).unwrap();
+            let f = VideoFilter { watch_later: true, ..Default::default() };
+            let mut got = grouped(&d, &f);
+            got.sort();
+            assert_eq!(got, vec![("kept".to_string(), 1), ("p3".to_string(), 3)]);
+        }
+    }
+
 }
 
 // ---- config transfer (export / import) ----
@@ -5669,7 +5898,7 @@ mod import_tests {
                 watched: false, watched_at: None, download_state: DownloadState::None,
                 download_error: None, file_path: None, downloaded_at: None,
                 first_seen_at: 500, sibling_group: None, series_hidden: false,
-                part_links_refused: false, series_auto_download: false,
+                part_links_refused: false, series_auto_download: false, watch_later: false,
                 part_linked: false }
     }
 
@@ -6467,7 +6696,7 @@ mod auto_download_tests {
                 watched: false, watched_at: None, download_state: DownloadState::None,
                 download_error: None, file_path: None, downloaded_at: None,
                 first_seen_at: SINCE + 60, sibling_group: None, series_hidden: false,
-                part_links_refused: false, series_auto_download: false,
+                part_links_refused: false, series_auto_download: false, watch_later: false,
                 part_linked: false }
     }
 
@@ -7972,7 +8201,7 @@ mod series_auto_download_tests {
         let version: i64 = d.conn.lock().unwrap()
             .query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 20);
+        assert_eq!(SCHEMA_VERSION, 21);
         assert_eq!(since(&d, "a"), None);
         assert!(d.mark_series_auto_download_arrivals().unwrap().is_empty());
     }
@@ -8013,7 +8242,7 @@ mod sync_tests {
                 watched: false, watched_at: None, download_state: DownloadState::None,
                 download_error: None, file_path: None, downloaded_at: None,
                 first_seen_at: 500, sibling_group: None, series_hidden: false,
-                part_links_refused: false, series_auto_download: false,
+                part_links_refused: false, series_auto_download: false, watch_later: false,
                 part_linked: false }
     }
 
@@ -10524,7 +10753,7 @@ mod part_links_tests {
                 download_state: DownloadState::None, download_error: None, file_path: None,
                 downloaded_at: None, first_seen_at: 500, sibling_group: None,
                 series_hidden: false,
-                part_links_refused: false, series_auto_download: false,
+                part_links_refused: false, series_auto_download: false, watch_later: false,
                 part_linked: false }
     }
 

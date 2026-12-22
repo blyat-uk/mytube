@@ -79,6 +79,7 @@ fn video(id: &str, channel_id: &str) -> Video {
         series_hidden: false,
         part_links_refused: false,
         series_auto_download: false,
+        watch_later: false,
         part_linked: false,
     }
 }

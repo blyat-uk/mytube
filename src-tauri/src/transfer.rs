@@ -372,6 +372,7 @@ impl ArchiveVideo {
             series_hidden: self.series_hidden,
             part_links_refused: self.part_links_refused,
             series_auto_download: false,
+            watch_later: false,
             part_linked: false,
         }
     }
@@ -899,6 +900,7 @@ mod tests {
             series_hidden: true,
             part_links_refused: false,
             series_auto_download: false,
+            watch_later: false,
             part_linked: false,
         }
     }
