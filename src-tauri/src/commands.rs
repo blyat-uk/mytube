@@ -663,6 +663,28 @@ pub async fn unlink_siblings(video_id: String, state: State<'_, Arc<AppState>>) 
     db_blocking(&state, move |db| db.unlink_siblings(&video_id)).await
 }
 
+/// Saves a video to watch later, or takes it off. Watching it takes it off
+/// on its own.
+#[tauri::command]
+pub async fn set_watch_later(
+    video_id: String,
+    on: bool,
+    state: State<'_, Arc<AppState>>,
+) -> R<()> {
+    db_blocking(&state, move |db| db.set_watch_later(&video_id, on)).await
+}
+
+/// Saves the series a card leads to watch later -- its parts not watched yet
+/// -- or takes every part off. Returns the parts whose mark changed.
+#[tauri::command]
+pub async fn set_series_watch_later(
+    leader_id: String,
+    on: bool,
+    state: State<'_, Arc<AppState>>,
+) -> R<Vec<String>> {
+    db_blocking(&state, move |db| db.set_series_watch_later(&leader_id, on)).await
+}
+
 #[tauri::command]
 pub async fn set_watched(
     video_id: String,

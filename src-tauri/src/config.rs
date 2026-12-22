@@ -76,9 +76,10 @@ fn d_sort() -> SortOrder {
 /// the All filters sidebar show them. Each id is the `ViewState` key it sets,
 /// so a starred list reads as what it pins. Mirrors `QUICK_ORDER` in
 /// `src/filters.ts`.
-pub const QUICK_FILTERS: [&str; 9] = [
+pub const QUICK_FILTERS: [&str; 10] = [
     "hide_watched",
     "downloaded_only",
+    "watch_later",
     "show_hidden",
     "grouped",
     "in_progress",
@@ -118,6 +119,10 @@ pub struct ViewFilters {
     pub in_progress: bool,
     #[serde(default)]
     pub auto_downloading: bool,
+    /// Only what is saved to watch later. Not series-only: ungrouped it keeps
+    /// the marked videos.
+    #[serde(default)]
+    pub watch_later: bool,
     /// At least this long, in seconds; 0 is any. A series counts all its parts.
     #[serde(default)]
     pub min_length: u32,
@@ -142,6 +147,7 @@ impl Default for ViewFilters {
             grouped: true,
             in_progress: false,
             auto_downloading: false,
+            watch_later: false,
             min_length: 0,
             min_parts: 0,
             sort: SortOrder::Newest,
@@ -248,6 +254,9 @@ pub struct ViewState {
     /// chip like the two above it, so it is cleared with them.
     #[serde(default)]
     pub auto_downloading: bool,
+    /// "Watch later": only what is saved to watch later.
+    #[serde(default)]
+    pub watch_later: bool,
     #[serde(default = "d_sort")]
     pub sort: SortOrder,
     /// The Add dialog's subscription list, folded away. Remembered because the
@@ -299,6 +308,7 @@ impl Default for ViewState {
             groups_only: false,
             in_progress: false,
             auto_downloading: false,
+            watch_later: false,
             sort: SortOrder::Newest,
             subs_folded: false,
             recs_folded: false,
@@ -361,6 +371,7 @@ impl ViewState {
             grouped: self.grouped,
             in_progress: self.in_progress,
             auto_downloading: self.auto_downloading,
+            watch_later: self.watch_later,
             min_length: self.min_length,
             min_parts: self.min_parts,
             sort: self.sort,
@@ -376,6 +387,7 @@ impl ViewState {
         self.grouped = f.grouped;
         self.in_progress = f.in_progress;
         self.auto_downloading = f.auto_downloading;
+        self.watch_later = f.watch_later;
         self.min_length = f.min_length;
         self.min_parts = f.min_parts;
         self.sort = f.sort;
@@ -842,6 +854,7 @@ mod tests {
             groups_only: false,
             in_progress: true,
             auto_downloading: true,
+            watch_later: true,
             sort: SortOrder::Length,
             subs_folded: true,
             recs_folded: true,
@@ -992,6 +1005,19 @@ mod tests {
         assert!(!off.view.in_progress);
         let on = Settings::from_json_str(r#"{"view":{"in_progress":true,"grouped":true}}"#).unwrap();
         assert!(on.view.in_progress);
+    }
+
+    #[test]
+    fn watch_later_is_a_filter_a_view_keeps_and_a_star_it_takes_in_order() {
+        let s = Settings::from_json_str(
+            r#"{"view":{"watch_later":true,"grouped":false,
+                        "starred_filters":["sort","watch_later","hide_watched"],
+                        "saved_views":[{"id":"v","name":"Later","filters":{"watch_later":true}}]}}"#,
+        ).unwrap();
+        assert!(s.view.watch_later, "not series-only: it stays ungrouped");
+        assert_eq!(s.view.starred_filters, ["hide_watched", "watch_later", "sort"]);
+        assert!(s.view.saved_views[0].filters.watch_later);
+        assert!(!ViewFilters::default().watch_later);
     }
 
     #[test]

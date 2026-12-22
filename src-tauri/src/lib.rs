@@ -223,6 +223,8 @@ pub fn run() {
             commands::mark_siblings,
             commands::unlink_siblings,
             commands::set_watched,
+            commands::set_watch_later,
+            commands::set_series_watch_later,
             commands::enqueue_download,
             commands::enqueue_downloads,
             commands::download_series,
