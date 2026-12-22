@@ -40,7 +40,8 @@ export default function App() {
 function buildViewState(v: {
   channelPick: ChannelPick; search: string; hideWatched: boolean;
   downloadedOnly: boolean; showHidden: boolean; grouped: boolean;
-  inProgress: boolean; autoDownloading: boolean; sort: SortOrder; subsFolded: boolean;
+  inProgress: boolean; autoDownloading: boolean; watchLater: boolean; sort: SortOrder;
+  subsFolded: boolean;
   recsFolded: boolean; recsSort: RecSort;
   starred: QuickFilter[]; minLength: number; minParts: number; savedViews: SavedView[];
 }): ViewState {
@@ -48,7 +49,7 @@ function buildViewState(v: {
     channel_ids: v.channelPick.ids, search: v.search,
     hide_watched: v.hideWatched, downloaded_only: v.downloadedOnly, show_hidden: v.showHidden,
     grouped: v.grouped, in_progress: v.inProgress, auto_downloading: v.autoDownloading,
-    sort: v.sort, subs_folded: v.subsFolded, recs_folded: v.recsFolded, recs_sort: v.recsSort,
+    watch_later: v.watchLater, sort: v.sort, subs_folded: v.subsFolded, recs_folded: v.recsFolded, recs_sort: v.recsSort,
     starred_filters: v.starred,
     min_length: v.minLength, min_parts: v.minParts, channels_except: v.channelPick.except,
     saved_views: v.savedViews,
@@ -94,6 +95,9 @@ function Shell() {
   // Only the series set to auto-download -- the one place they can all be
   // seen at once. Another filter over groups, gone with the other two.
   const [autoDownloading, setAutoDownloading] = useState(false);
+  // Only what is saved to watch later. Not over groups alone: it stays when
+  // grouping goes.
+  const [watchLater, setWatchLater] = useState(false);
   const [cardSize, setCardSize] = useState(CARD_DEFAULT);
   // Settings → Interface → Show stats. Read with the rest at startup, then
   // followed through every save Settings lands -- never by reading the file
@@ -395,6 +399,7 @@ function Shell() {
     setGrouped(f.grouped);
     setInProgress(f.in_progress);
     setAutoDownloading(f.auto_downloading);
+    setWatchLater(f.watch_later);
     setMinLength(f.min_length);
     setMinParts(f.min_parts);
     setSort(f.sort);
@@ -440,6 +445,8 @@ function Shell() {
         // `=== true`, like `subs_folded`: a view saved before the chip has no key.
         const autoDl = v.auto_downloading === true;
         setAutoDownloading(autoDl);
+        const later = v.watch_later === true;
+        setWatchLater(later);
         setSort(v.sort);
         // `=== true`: a view saved by an older build has no key at all.
         const folded = v.subs_folded === true;
@@ -457,7 +464,8 @@ function Shell() {
         persistedView.current = JSON.stringify(buildViewState({
           channelPick: restored, search: v.search, hideWatched: v.hide_watched,
           downloadedOnly: v.downloaded_only, showHidden: v.show_hidden, grouped: v.grouped,
-          inProgress: v.in_progress, autoDownloading: autoDl, sort: v.sort, subsFolded: folded,
+          inProgress: v.in_progress, autoDownloading: autoDl, watchLater: later, sort: v.sort,
+          subsFolded: folded,
           recsFolded: recsFold, recsSort: recsOrder,
           starred: stars, minLength: lengths.min_length, minParts: lengths.min_parts,
           savedViews: views,
@@ -472,7 +480,8 @@ function Shell() {
         // never actually managed to read.
         persistedView.current = JSON.stringify(buildViewState({
           channelPick, search, hideWatched, downloadedOnly, showHidden, grouped, inProgress,
-          autoDownloading, sort, subsFolded, recsFolded, recsSort, starred, minLength, minParts, savedViews,
+          autoDownloading, watchLater, sort, subsFolded, recsFolded, recsSort, starred, minLength,
+          minParts, savedViews,
         }));
       })
       .finally(() => setHydrated(true));
@@ -511,7 +520,8 @@ function Shell() {
     if (!hydrated) return;
     const view = buildViewState({
       channelPick, search, hideWatched, downloadedOnly, showHidden, grouped, inProgress,
-      autoDownloading, sort, subsFolded, recsFolded, recsSort, starred, minLength, minParts, savedViews,
+      autoDownloading, watchLater, sort, subsFolded, recsFolded, recsSort, starred, minLength,
+      minParts, savedViews,
     });
     const serialised = JSON.stringify(view);
     if (serialised === persistedView.current) return;
@@ -522,7 +532,7 @@ function Shell() {
     }, 400);
     return () => window.clearTimeout(t);
   }, [hydrated, channelPick, search, hideWatched, downloadedOnly, showHidden, grouped, inProgress,
-      autoDownloading, sort, subsFolded, recsFolded, recsSort, starred, minLength, minParts,
+      autoDownloading, watchLater, sort, subsFolded, recsFolded, recsSort, starred, minLength, minParts,
       savedViews]);
 
   // SubscriptionsView and TopNav both seed themselves from props at mount, so
@@ -544,6 +554,8 @@ function Shell() {
         onHideWatched={setHideWatched}
         downloadedOnly={downloadedOnly}
         onDownloadedOnly={setDownloadedOnly}
+        watchLater={watchLater}
+        onWatchLater={setWatchLater}
         showHidden={showHidden}
         onShowHidden={setShowHidden}
         grouped={grouped}
@@ -591,6 +603,7 @@ function Shell() {
             minParts={minParts}
             inProgress={inProgress}
             autoDownloading={autoDownloading}
+            watchLater={watchLater}
             cardSize={cardSize}
             onCardSize={saveCardSize}
             scrollRef={contentRef}

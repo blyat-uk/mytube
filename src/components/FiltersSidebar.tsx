@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, type ReactElement, type ReactNode, type RefObject } from "react";
 import {
   IconAutoDownload, IconClose, IconContinue, IconDownload, IconFilters, IconHidden, IconSeries,
-  IconStar, IconUnwatched,
+  IconStar, IconUnwatched, IconWatchLater,
 } from "./Icons";
 import ChannelList from "./ChannelList";
 import { LengthRows } from "./LengthPicker";
@@ -16,6 +16,7 @@ import type { Channel, QuickFilter, SavedView, SortOrder, ViewFilters } from "..
 export const TOGGLE_ICON: Record<ToggleId, () => ReactElement> = {
   hide_watched: IconUnwatched,
   downloaded_only: IconDownload,
+  watch_later: () => <IconWatchLater />,
   show_hidden: IconHidden,
   grouped: IconSeries,
   in_progress: IconContinue,

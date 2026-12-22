@@ -8,9 +8,28 @@ import type { SavedView } from "./types";
 
 const NONE = {
   hideWatched: false, downloadedOnly: false, showHidden: false,
-  grouped: false, inProgress: false, autoDownloading: false,
+  grouped: false, inProgress: false, autoDownloading: false, watchLater: false,
   minLength: 0, minParts: 0, channelIds: [] as string[],
 };
+
+describe("the Watch later filter", () => {
+  it("sits after Downloaded, is no series-only filter, and counts ungrouped too", () => {
+    expect(QUICK_ORDER.indexOf("watch_later")).toBe(QUICK_ORDER.indexOf("downloaded_only") + 1);
+    const def = TOGGLES.find((t) => t.id === "watch_later");
+    expect(def).toMatchObject({ label: "Watch later", desc: "Only videos you saved for later",
+                                seriesOnly: false });
+    expect(activeFilters({ ...NONE, watchLater: true })).toEqual(["watch_later"]);
+    expect(normalizeStarred(["sort", "watch_later"])).toEqual(["watch_later", "sort"]);
+  });
+
+  it("is kept by a saved view, off unless set, its key in the writer's order", () => {
+    expect(normalizeViewFilters({ watch_later: true, grouped: false }).watch_later).toBe(true);
+    expect(normalizeViewFilters({}).watch_later).toBe(false);
+    expect(DEFAULT_FILTERS.watch_later).toBe(false);
+    const keys = Object.keys(DEFAULT_FILTERS);
+    expect(keys.indexOf("watch_later")).toBe(keys.indexOf("auto_downloading") + 1);
+  });
+});
 
 describe("normalizeStarred", () => {
   it("keeps known ids once each, in the bar's order", () => {

@@ -96,6 +96,14 @@ export const api = {
   unlinkSiblings: (videoId: string) => invoke<void>("unlink_siblings", { videoId }),
   setWatched: (videoId: string, watched: boolean) =>
     invoke<void>("set_watched", { videoId, watched }),
+  /** Saves a video to watch later, or takes it off. */
+  setWatchLater: (videoId: string, on: boolean) =>
+    invoke<void>("set_watch_later", { videoId, on }),
+  /** Saves a series, named by the part leading its card, to watch later -- its
+   *  parts not watched yet -- or takes every part off. Resolves with the parts
+   *  whose mark changed. */
+  setSeriesWatchLater: (leaderId: string, on: boolean) =>
+    invoke<string[]>("set_series_watch_later", { leaderId, on }),
   /** A `quality` is stored on the row as its override and then queued; none
    *  leaves any stored override alone, which is how Retry repeats a custom
    *  download exactly. */

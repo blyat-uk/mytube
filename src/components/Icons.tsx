@@ -76,6 +76,10 @@ export const IconGroupsOnly = () => <CardsThree className="icon" weight="bold" /
 /** "Continue watching": the clock turned back, to pick a series up where you left it. */
 export const IconContinue = () => <ClockCounterClockwise className="icon" weight="bold" />;
 export const IconDelete = () => <Trash className="icon" weight="bold" />;
+/** Saved to watch later: an outline to save, filled once it is saved. */
+export const IconWatchLater = ({ saved = false }: { saved?: boolean }) => (
+  <Clock className="icon" weight={saved ? "fill" : "bold"} />
+);
 /** Ticked off: an outline while it is still to watch, filled once it is done —
  *  the counterpart of IconUnwatched's dot. */
 export const IconWatched = ({ done = false }: { done?: boolean }) => (

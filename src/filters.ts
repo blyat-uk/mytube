@@ -12,7 +12,7 @@ import type { QuickFilter, SavedView, SortOrder, ViewFilters } from "./types";
 /** Sidebar order, and so the bar's: a starred filter always lands in the same
  *  place, whatever order the stars were given in. */
 export const QUICK_ORDER: readonly QuickFilter[] = [
-  "hide_watched", "downloaded_only", "show_hidden",
+  "hide_watched", "downloaded_only", "watch_later", "show_hidden",
   "grouped", "in_progress", "auto_downloading",
   "length", "sort", "channel_ids",
 ];
@@ -71,6 +71,10 @@ export const TOGGLES: readonly ToggleDef[] = [
   {
     id: "downloaded_only", label: "Downloaded", seriesOnly: false,
     desc: "Only videos on disk", hint: "Show only videos you have downloaded",
+  },
+  {
+    id: "watch_later", label: "Watch later", seriesOnly: false,
+    desc: "Only videos you saved for later", hint: "Show only videos you saved to watch later",
   },
   {
     id: "show_hidden", label: "Include hidden", seriesOnly: false,
@@ -148,7 +152,7 @@ export function lengthLabel(minLength: number, minParts: number, grouped: boolea
 
 export interface FilterState {
   hideWatched: boolean; downloadedOnly: boolean; showHidden: boolean;
-  grouped: boolean; inProgress: boolean; autoDownloading: boolean;
+  grouped: boolean; inProgress: boolean; autoDownloading: boolean; watchLater: boolean;
   minLength: number; minParts: number;
   channelIds: readonly string[];
 }
@@ -164,6 +168,7 @@ export function activeFilters(f: FilterState): QuickFilter[] {
   const on: [QuickFilter, boolean][] = [
     ["hide_watched", f.hideWatched],
     ["downloaded_only", f.downloadedOnly],
+    ["watch_later", f.watchLater],
     ["show_hidden", f.showHidden],
     ["in_progress", f.grouped && f.inProgress],
     ["auto_downloading", f.grouped && f.autoDownloading],
@@ -183,7 +188,7 @@ export const activeFilterCount = (f: FilterState): number => activeFilters(f).le
  *  fall back to. Grouped, like `ViewState::default`. */
 export const DEFAULT_FILTERS: ViewFilters = {
   hide_watched: false, downloaded_only: false, show_hidden: false,
-  grouped: true, in_progress: false, auto_downloading: false,
+  grouped: true, in_progress: false, auto_downloading: false, watch_later: false,
   min_length: 0, min_parts: 0, sort: "newest", channel_ids: [], channels_except: false,
 };
 
@@ -213,6 +218,7 @@ export function normalizeViewFilters(raw: unknown): ViewFilters {
     grouped,
     in_progress: grouped && bool(f.in_progress, false),
     auto_downloading: grouped && bool(f.auto_downloading, false),
+    watch_later: bool(f.watch_later, false),
     min_length: count(f.min_length),
     min_parts: minParts === 1 ? 0 : minParts,
     sort,

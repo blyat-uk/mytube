@@ -94,7 +94,7 @@ import App from "./App";
 
 /** Every filter starred, so each one has a chip in the bar to press. */
 const ALL_STARRED: QuickFilter[] = [
-  "hide_watched", "downloaded_only", "show_hidden", "grouped", "in_progress",
+  "hide_watched", "downloaded_only", "watch_later", "show_hidden", "grouped", "in_progress",
   "auto_downloading", "length", "sort", "channel_ids",
 ];
 
@@ -102,7 +102,8 @@ function defaultView(over: Partial<ViewState> = {}): ViewState {
   return {
     channel_ids: [], search: "", hide_watched: false, downloaded_only: false,
     show_hidden: false, grouped: false, in_progress: false,
-    auto_downloading: false, sort: "newest", subs_folded: false, recs_folded: false,
+    auto_downloading: false, watch_later: false, sort: "newest", subs_folded: false,
+    recs_folded: false,
     recs_sort: "videos", starred_filters: ALL_STARRED,
     min_length: 0, min_parts: 0, channels_except: false, saved_views: [],
     ...over,
@@ -534,7 +535,7 @@ function feedVideo(): Video {
     view_count: 1500, status: "ready", hidden: false, watched: false, watched_at: null,
     download_state: "none", download_error: null, file_path: null,
     downloaded_at: null, first_seen_at: 0, sibling_group: null, series_hidden: false,
-    part_links_refused: false, part_linked: false, series_auto_download: false,
+    part_links_refused: false, part_linked: false, series_auto_download: false, watch_later: false,
   };
 }
 
@@ -628,7 +629,8 @@ describe("saved views", () => {
     id: "v1", name: "Long shows", starred: true, search: null,
     filters: {
       hide_watched: true, downloaded_only: false, show_hidden: false, grouped: true,
-      in_progress: false, auto_downloading: false, min_length: 18000, min_parts: 5,
+      in_progress: false, auto_downloading: false, watch_later: false, min_length: 18000,
+      min_parts: 5,
       sort: "length", channel_ids: [], channels_except: false,
     },
   };

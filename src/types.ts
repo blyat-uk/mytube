@@ -49,6 +49,8 @@ export interface Video {
   /** Its series is set to auto-download: a part that joins this video's card
    *  later is queued the poll it arrives. Per machine, never synced. */
   series_auto_download: boolean;
+  /** Saved to watch later. Watching it clears the mark for good. */
+  watch_later: boolean;
   /** A description link of its own put it on its card, so "Unlink from
    *  siblings" applies though nothing was marked by hand. Computed by the
    *  feed's reads; false everywhere else. */
@@ -89,6 +91,9 @@ export interface VideoFilter {
   /** Grouped feed only: keep just the cards whose series is set to
    *  auto-download, a lone card still carrying the mark included. */
   autoDownloading: boolean;
+  /** Keep just what is saved to watch later: grouped, every card with a
+   *  marked part. */
+  watchLater: boolean;
   search: string | null;
   /** Id of the video whose siblings to show; overrides every filter above. */
   siblingOf: string | null;
@@ -275,7 +280,7 @@ export interface ImportProgress { done: number; total: number; current: string; 
  * key it sets, so a starred list in settings.json says what it pins.
  */
 export type QuickFilter =
-  | "hide_watched" | "downloaded_only" | "show_hidden"
+  | "hide_watched" | "downloaded_only" | "watch_later" | "show_hidden"
   | "grouped" | "in_progress" | "auto_downloading"
   | "length" | "sort" | "channel_ids";
 
@@ -283,7 +288,7 @@ export type QuickFilter =
  *  snake_case, since it is stored in settings.json's view block. */
 export interface ViewFilters {
   hide_watched: boolean; downloaded_only: boolean; show_hidden: boolean;
-  grouped: boolean; in_progress: boolean; auto_downloading: boolean;
+  grouped: boolean; in_progress: boolean; auto_downloading: boolean; watch_later: boolean;
   /** At least this long, in seconds; 0 is any. */
   min_length: number;
   /** At least this many parts, grouped only; 0 is any. */
@@ -310,7 +315,7 @@ export interface ViewState {
   /** Sorted channel ids; empty for every channel. */
   channel_ids: string[]; search: string;
   hide_watched: boolean; downloaded_only: boolean; show_hidden: boolean;
-  grouped: boolean; in_progress: boolean; auto_downloading: boolean;
+  grouped: boolean; in_progress: boolean; auto_downloading: boolean; watch_later: boolean;
   sort: SortOrder;
   /** The Add dialog's subscription list, folded away. Not a filter: it rides
    *  in this block because it is remembered the same way, per machine. */

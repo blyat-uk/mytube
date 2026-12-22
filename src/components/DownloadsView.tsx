@@ -86,12 +86,14 @@ export default function DownloadsView({
       const [recent, done] = await Promise.all([
         api.listVideos({
           channelIds: [], hideWatched: false, downloadedOnly: false, showHidden: true,
-          channelsExcept: false, minParts: 0, minLength: 0, inProgress: false, autoDownloading: false, search: null, siblingOf: null,
+          channelsExcept: false, minParts: 0, minLength: 0, inProgress: false, autoDownloading: false,
+          watchLater: false, search: null, siblingOf: null,
           sort: "downloaded", limit: SWEEP, offset: 0,
         }),
         api.listVideos({
           channelIds: [], hideWatched: false, downloadedOnly: true, showHidden: true,
-          channelsExcept: false, minParts: 0, minLength: 0, inProgress: false, autoDownloading: false, search: null, siblingOf: null,
+          channelsExcept: false, minParts: 0, minLength: 0, inProgress: false, autoDownloading: false,
+          watchLater: false, search: null, siblingOf: null,
           sort: "downloaded", limit: SWEEP, offset: 0,
         }),
       ]);

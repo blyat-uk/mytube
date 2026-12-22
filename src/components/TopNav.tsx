@@ -180,6 +180,8 @@ interface Props {
   onHideWatched: (b: boolean) => void;
   downloadedOnly: boolean;
   onDownloadedOnly: (b: boolean) => void;
+  watchLater: boolean;
+  onWatchLater: (b: boolean) => void;
   sort: SortOrder;
   onSort: (s: SortOrder) => void;
   showHidden: boolean;
@@ -279,6 +281,7 @@ export default function TopNav(p: Props) {
   const toggles: Toggles = {
     hide_watched: { on: p.hideWatched, set: p.onHideWatched },
     downloaded_only: { on: p.downloadedOnly, set: p.onDownloadedOnly },
+    watch_later: { on: p.watchLater, set: p.onWatchLater },
     show_hidden: { on: p.showHidden, set: p.onShowHidden },
     grouped: { on: p.grouped, set: p.onGrouped },
     in_progress: { on: p.inProgress, set: p.onInProgress },
@@ -290,7 +293,7 @@ export default function TopNav(p: Props) {
   const current: ViewFilters = {
     hide_watched: p.hideWatched, downloaded_only: p.downloadedOnly, show_hidden: p.showHidden,
     grouped: p.grouped, in_progress: p.inProgress, auto_downloading: p.autoDownloading,
-    min_length: p.minLength, min_parts: p.minParts, sort: p.sort,
+    watch_later: p.watchLater, min_length: p.minLength, min_parts: p.minParts, sort: p.sort,
     channel_ids: p.channelPick.ids, channels_except: p.channelPick.except,
   };
   const channelsLabel = (f: ViewFilters) => {

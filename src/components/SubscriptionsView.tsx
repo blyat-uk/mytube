@@ -16,6 +16,7 @@ import type { CardAsk } from "./VideoCard";
 import {
   IconAutoDownload, IconChannel, IconCustomDownload, IconDelete, IconDownload, IconExternal,
   IconHidden, IconLink, IconPlay, IconSeries, IconShow, IconUnlink, IconUnwatched, IconWatched,
+  IconWatchLater,
 } from "./Icons";
 import { useSiblingMarking } from "../marking";
 import { usePending } from "../pending";
@@ -143,6 +144,8 @@ interface Props {
   inProgress: boolean;
   /** Grouped only: just the series set to auto-download. */
   autoDownloading: boolean;
+  /** Just what is saved to watch later; grouped, every card with a marked part. */
+  watchLater: boolean;
   /** When set, the grid shows this video's series instead of the feed. */
   siblingOf: Video | null;
   /** The stem comes from a series card; a lone card has only its title. */
@@ -207,6 +210,8 @@ export default function SubscriptionsView(p: Props) {
   const minParts = grouped ? p.minParts : 0;
   const inProgress = grouped && p.inProgress;
   const autoDownloading = grouped && p.autoDownloading;
+  // Like every filter, it stands down while a series is open.
+  const watchLater = p.watchLater && siblingOf === null;
 
   // The feed's counts follow the pick and the search alone, never the Show
   // toggles. Paused, not off, while a series is open: the feed's grid stays up
@@ -220,7 +225,7 @@ export default function SubscriptionsView(p: Props) {
   // a series out of the grouped feed counts as one change of list, not two.
   const listKey = JSON.stringify([
     channelIds, channelsExcept, search.trim(), hideWatched, downloadedOnly, showHidden, sort, grouped,
-    minParts, minLength, inProgress, autoDownloading, siblingOf?.id ?? null,
+    minParts, minLength, inProgress, autoDownloading, watchLater, siblingOf?.id ?? null,
   ]);
   // Where each list this view has shown was left. Coming back to one -- leaving
   // a series, clearing a search -- comes back to your place in it; a list never
@@ -301,6 +306,7 @@ export default function SubscriptionsView(p: Props) {
       minLength,
       inProgress,
       autoDownloading,
+      watchLater,
       search: search.trim() ? search.trim() : null,
       siblingOf: siblingOf?.id ?? null,
       sort,
@@ -328,7 +334,8 @@ export default function SubscriptionsView(p: Props) {
       if (id === request.current) setLoading(false);
     }
   }, [channelIds, channelsExcept, search, hideWatched, downloadedOnly, showHidden, siblingOf, sort,
-      grouped, minParts, minLength, inProgress, autoDownloading, listKey, scrollRef, toast]);
+      grouped, minParts, minLength, inProgress, autoDownloading, watchLater, listKey, scrollRef,
+      toast]);
 
   useEffect(() => { void fetchPage(0); }, [fetchPage, reloadToken]);
 
@@ -562,10 +569,11 @@ export default function SubscriptionsView(p: Props) {
       await api.setWatched(video.id, next);
       bump();
       // With "hide watched" on, a freshly watched card no longer belongs here --
+      // nor with "Watch later" on, since the watch took the card's mark off --
       // except in a series, which shows every part whatever the filters say.
       // One about to ask after its file stays until it has been answered: the
       // question is on the card, so the card is where it has to be.
-      const leaves = next && hideWatched && !siblingOf;
+      const leaves = next && (hideWatched || (watchLater && video.watch_later)) && !siblingOf;
       const asks = next && hasDownloadedFile(video) && !deleteWhenWatched;
       if (leaves && !asks) drop(video.id);
       // Watching something is usually the end of its life on disk — but that is
@@ -579,12 +587,31 @@ export default function SubscriptionsView(p: Props) {
         else openAsk({ video: { ...video, ...watched }, kind: "watched", drop: leaves });
       }
     }, {
+      // Watching it takes it off Watch later for good, as the backend does.
       optimistic: () => {
-        patch(video.id, watched);
-        return () => patch(video.id, { watched: video.watched, watched_at: video.watched_at });
+        patch(video.id, next ? { ...watched, watch_later: false } : watched);
+        return () => patch(video.id, {
+          watched: video.watched, watched_at: video.watched_at, watch_later: video.watch_later,
+        });
       },
     });
-  }, [patch, drop, hideWatched, siblingOf, run, bump, deleteWhenWatched, deleteFile, openAsk]);
+  }, [patch, drop, hideWatched, watchLater, siblingOf, run, bump, deleteWhenWatched, deleteFile,
+      openAsk]);
+
+  /** Saves a video to watch later or takes it off. Taken off with the filter
+   *  on, the card leaves the grid at once. */
+  const toggleWatchLater = useCallback((video: Video) => {
+    const on = !video.watch_later;
+    void run(`later:${video.id}`, async () => {
+      await api.setWatchLater(video.id, on);
+    }, {
+      optimistic: () => {
+        if (!on && watchLater) return drop(video.id);
+        patch(video.id, { watch_later: on });
+        return () => patch(video.id, { watch_later: video.watch_later });
+      },
+    });
+  }, [patch, drop, watchLater, run]);
 
   const unhideVideo = useCallback((video: Video) => {
     void run(video.id, async () => {
@@ -716,7 +743,7 @@ export default function SubscriptionsView(p: Props) {
       const parts = await api.listVideos({
         channelIds: [], channelsExcept: false, hideWatched: false, downloadedOnly: false,
         showHidden: true, minParts: 0, minLength: 0, inProgress: false, autoDownloading: false,
-        search: null, siblingOf: video.id, sort, limit: EVERY_PART, offset: 0,
+        watchLater: false, search: null, siblingOf: video.id, sort, limit: EVERY_PART, offset: 0,
       });
       // The part asked about leads: `set_series_hidden` hides the card it leads.
       const self = parts.find((v) => v.id === video.id) ?? video;
@@ -884,6 +911,25 @@ export default function SubscriptionsView(p: Props) {
     });
   }, [autoDownloading, dropCard, fetchPage, mapVideos, run, toast]);
 
+  /** Saves a series to watch later -- the parts not watched yet, as the
+   *  backend picks them -- or takes every part off. Taken off with the filter
+   *  on, the card leaves the grid at once. */
+  const setSeriesWatchLater = useCallback((group: VideoGroup, on: boolean) => {
+    const leader = group.videos[0];
+    const was = new Map(group.videos.map((v) => [v.id, v.watch_later]));
+    void run(`series-later:${leader.id}`, async () => {
+      await api.setSeriesWatchLater(leader.id, on);
+    }, {
+      optimistic: () => {
+        if (!on && watchLater) return dropCard(leader.id);
+        mapVideos((v) => (was.has(v.id)
+          ? { ...v, watch_later: on ? v.watch_later || !v.watched : false }
+          : v));
+        return () => mapVideos((v) => (was.has(v.id) ? { ...v, watch_later: was.get(v.id)! } : v));
+      },
+    });
+  }, [watchLater, dropCard, mapVideos, run]);
+
   /**
    * A card's right-click menu, in groups (`menuGroups`): act on the video --
    * its own action first, in every state, so the hand learns one place -- then
@@ -929,6 +975,22 @@ export default function SubscriptionsView(p: Props) {
           onSelect: () => void downloadSeries(card),
         });
       }
+      // Off wherever a part is marked -- and on every card the filter shows,
+      // whose marked part another filter may keep off the card. On while some
+      // part is still to watch: those are what it saves.
+      if (watchLater || card.videos.some((v) => v.watch_later)) {
+        series.push({
+          label: "Remove from Watch later",
+          icon: <IconWatchLater saved />,
+          onSelect: () => setSeriesWatchLater(card, false),
+        });
+      } else if (card.videos.some((v) => !v.watched)) {
+        series.push({
+          label: "Watch later",
+          icon: <IconWatchLater />,
+          onSelect: () => setSeriesWatchLater(card, true),
+        });
+      }
       // Stop is offered wherever the mark is, like Un-hide series: it is what
       // takes the parts still to come. Switching on only where a part can
       // still come -- a subscribed channel, the ones a poll reads; a playlist
@@ -963,6 +1025,10 @@ export default function SubscriptionsView(p: Props) {
       act.push({ label: "Download", icon: <IconDownload />, onSelect: () => void onAction("download", video) });
       act.push({ label: "Download (custom)…", icon: <IconCustomDownload />, onSelect: () => setCustom(video) });
     }
+    act.push(video.watch_later
+      ? { label: "Remove from Watch later", icon: <IconWatchLater saved />,
+          onSelect: () => toggleWatchLater(video) }
+      : { label: "Watch later", icon: <IconWatchLater />, onSelect: () => toggleWatchLater(video) });
     act.push({
       label: video.watched ? "Mark as unwatched" : "Mark as watched",
       icon: video.watched ? <IconUnwatched /> : <IconWatched />,
@@ -1024,6 +1090,7 @@ export default function SubscriptionsView(p: Props) {
     return menuGroups(markItem, act, organise, remove);
   }, [onToggleWatched, onAction, unhideVideo, requestRemove, unlinkSiblings, groups,
       downloadSeries, unhideSeries, requestHideSeries, setSeriesAutoDownload, openAsk,
+      toggleWatchLater, setSeriesWatchLater, watchLater,
       marking.selected, marking.markSelected, p.onFindSiblings, p.grouped,
       p.pickableChannels, p.onSeeChannel, siblingOf, search, channelIds]);
 
@@ -1139,7 +1206,7 @@ export default function SubscriptionsView(p: Props) {
 
   const filtered =
     channelIds.length > 0 || search.trim() !== "" || hideWatched || downloadedOnly || minParts > 1 ||
-    minLength > 0 || inProgress || autoDownloading;
+    minLength > 0 || inProgress || autoDownloading || watchLater;
   /** Any mark or unlink slow enough to show; see `SIBLINGS`. */
   const refreshing = useMemo(() => [...slow].some((k) => k.startsWith(SIBLINGS)), [slow]);
   /** How many parts of the series being asked about have a file, which the

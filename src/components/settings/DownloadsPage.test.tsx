@@ -36,6 +36,7 @@ const VIDEO: Video = {
   part_links_refused: false,
   part_linked: false,
   series_auto_download: false,
+  watch_later: false,
 };
 
 describe("the page", () => {
@@ -160,7 +161,7 @@ describe("Each video is saved as", () => {
     expect(api.listVideos).toHaveBeenCalledWith({
       channelIds: [], hideWatched: false, downloadedOnly: false, showHidden: false,
       channelsExcept: false, minParts: 0, minLength: 0, inProgress: false, autoDownloading: false,
-      search: null, siblingOf: null, sort: "newest", limit: 1, offset: 0,
+      watchLater: false, search: null, siblingOf: null, sort: "newest", limit: 1, offset: 0,
     });
   });
 

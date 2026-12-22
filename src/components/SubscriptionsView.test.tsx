@@ -63,6 +63,9 @@ const setSeriesHidden = vi.fn((_leader: string, _hidden: boolean) => Promise.res
 const enqueueDownloads = vi.fn((_ids: string[]) => Promise.resolve(0));
 const setSeriesAutoDownload =
   vi.fn((_leader: string, _enabled: boolean) => Promise.resolve<string[]>([]));
+const setWatchLater = vi.fn((_id: string, _on: boolean) => Promise.resolve());
+const setSeriesWatchLater =
+  vi.fn((_leader: string, _on: boolean) => Promise.resolve<string[]>([]));
 // Typed with the filter so a test can page through a library with it.
 const listVideos = vi.fn<(f: VideoFilter) => Promise<Video[]>>(() => Promise.resolve(videos));
 const listVideoGroups = vi.fn<(f: VideoFilter) => Promise<VideoGroup[]>>(() => Promise.resolve(groups));
@@ -87,6 +90,8 @@ vi.mock("../api", () => ({
     enqueueDownloads: (ids: string[]) => enqueueDownloads(ids),
     setSeriesAutoDownload: (leader: string, enabled: boolean) =>
       setSeriesAutoDownload(leader, enabled),
+    setWatchLater: (id: string, on: boolean) => setWatchLater(id, on),
+    setSeriesWatchLater: (leader: string, on: boolean) => setSeriesWatchLater(leader, on),
     feedStats: (filter: StatsFilter) => feedStats(filter),
     getSettings: () => Promise.resolve({ quality: DEFAULT_QUALITY }),
   },
@@ -109,6 +114,7 @@ function video(over: Partial<Video> = {}): Video {
     download_state: "done", download_error: null, file_path: "/videos/some.mkv",
     downloaded_at: null, first_seen_at: 0, sibling_group: null, series_hidden: false,
     part_links_refused: false, part_linked: false, series_auto_download: false,
+    watch_later: false,
     ...over,
   };
 }
@@ -150,7 +156,7 @@ function renderView(over: ViewProps = {}) {
       <SubscriptionsView
         channelIds={EVERY_CHANNEL} channelsExcept={false} search="" hideWatched={false} downloadedOnly={false}
         sort="newest" showHidden={false} grouped={false} minLength={0} minParts={0} inProgress={false}
-        autoDownloading={false} siblingOf={null}
+        autoDownloading={false} watchLater={false} siblingOf={null}
         onFindSiblings={onFindSiblings} onSeriesTally={onSeriesTally}
         cardSize={260} onCardSize={vi.fn()} reloadToken={0}
         channelCount={1} onAdd={vi.fn()} scrollRef={scrollRef}
@@ -191,6 +197,8 @@ beforeEach(() => {
   deleteVideo.mockImplementation(() => Promise.resolve());
   setSeriesHidden.mockImplementation(() => Promise.resolve([]));
   setSeriesAutoDownload.mockImplementation(() => Promise.resolve([]));
+  setWatchLater.mockImplementation(() => Promise.resolve());
+  setSeriesWatchLater.mockImplementation(() => Promise.resolve([]));
   enqueueDownloads.mockImplementation((ids) => Promise.resolve(ids.length));
   deleteDownload.mockImplementation(() => Promise.resolve());
   enqueueDownload.mockImplementation(() => Promise.resolve());
@@ -902,8 +910,8 @@ describe("See all videos from a card's channel", () => {
     const { onSeeChannel } = renderView({ grouped: true, pickableChannels: PICKABLE });
     const menu = await openSeriesMenu();
     expect(menuLabels(menu)).toEqual([
-      "Download 2 parts", "Auto-download new parts", "See all videos from Veritasium",
-      "Hide from feed",
+      "Download 2 parts", "Watch later", "Auto-download new parts",
+      "See all videos from Veritasium", "Hide from feed",
     ]);
     fireEvent.click(within(menu, "See all videos from Veritasium"));
     expect(onSeeChannel).toHaveBeenCalledWith("UC1");
@@ -913,8 +921,8 @@ describe("See all videos from a card's channel", () => {
     groups = [twoParts({ hidden: true, series_hidden: true })];
     renderView({ grouped: true, showHidden: true, pickableChannels: PICKABLE });
     expect(menuLabels(await openSeriesMenu())).toEqual([
-      "Download 2 parts", "Auto-download new parts", "See all videos from Veritasium",
-      "Un-hide series",
+      "Download 2 parts", "Watch later", "Auto-download new parts",
+      "See all videos from Veritasium", "Un-hide series",
     ]);
   });
 });
@@ -924,12 +932,12 @@ describe("the card menu's groups", () => {
     renderView({ pickableChannels: new Set(["UC1"]) });
     const menu = await openMenu();
     expect(menuLabels(menu)).toEqual([
-      "Play", "Mark as watched", "Open on YouTube",
+      "Play", "Watch later", "Mark as watched", "Open on YouTube",
       "See all videos from Veritasium", "Find siblings",
       "Hide from feed", "Delete downloaded file",
     ]);
     expect(Array.from(menu.children).map((n) => n.getAttribute("role"))).toEqual([
-      "menuitem", "menuitem", "menuitem", "separator", "menuitem", "menuitem", "separator",
+      "menuitem", "menuitem", "menuitem", "menuitem", "separator", "menuitem", "menuitem", "separator",
       "menuitem", "menuitem",
     ]);
   });
@@ -938,7 +946,7 @@ describe("the card menu's groups", () => {
     videos = [video({ download_state: "none", file_path: null })];
     renderView();
     expect(menuLabels(await openMenu()).slice(0, 4)).toEqual([
-      "Download", "Download (custom)…", "Mark as watched", "Open on YouTube",
+      "Download", "Download (custom)…", "Watch later", "Mark as watched",
     ]);
   });
 
@@ -1605,7 +1613,8 @@ describe("a series card's right-click menu", () => {
     )];
     renderView({ grouped: true });
     // A failed part is retried; the downloaded one is left alone.
-    expect(menuLabels(await openSeriesMenu())).toEqual(["Download 2 parts", "Hide from feed"]);
+    expect(menuLabels(await openSeriesMenu()))
+      .toEqual(["Download 2 parts", "Watch later", "Hide from feed"]);
   });
 
   it("counts a single part left to download as one part", async () => {
@@ -1621,7 +1630,7 @@ describe("a series card's right-click menu", () => {
       { download_state: "queued" },
     )];
     renderView({ grouped: true });
-    expect(menuLabels(await openSeriesMenu())).toEqual(["Hide from feed"]);
+    expect(menuLabels(await openSeriesMenu())).toEqual(["Watch later", "Hide from feed"]);
   });
 
   it("queues every part and shows the ones it could take as queued", async () => {
@@ -1637,7 +1646,7 @@ describe("a series card's right-click menu", () => {
     // Shown queued before any state event arrives, so there is nothing left
     // for a second Download to take.
     fireEvent.contextMenu(seriesCard()!);
-    expect(menuLabels(screen.getByRole("menu"))).toEqual(["Hide from feed"]);
+    expect(menuLabels(screen.getByRole("menu"))).toEqual(["Watch later", "Hide from feed"]);
   });
 
   it("puts the parts back when the download cannot be queued", async () => {
@@ -1802,7 +1811,7 @@ describe("a series card's right-click menu", () => {
     fireEvent.click(lone, { ctrlKey: true });
     fireEvent.contextMenu(card);
     expect(menuLabels(screen.getByRole("menu")))
-      .toEqual(["Mark 2 videos as siblings", "Download 3 parts", "Hide from feed"]);
+      .toEqual(["Mark 2 videos as siblings", "Download 3 parts", "Watch later", "Hide from feed"]);
   });
 });
 
@@ -2231,5 +2240,110 @@ describe("the stats over the grid", () => {
     await act(async () => land([video()]));
     expect(screen.getByTestId("waveform").textContent).toBe("42 videos");
     expect(screen.queryByTestId("bands")).toBeNull();
+  });
+});
+
+/**
+ * Watch later: a mark on the card menus, a pill on the card, and a filter. The
+ * backend clears the mark when the video is watched; the view mirrors it.
+ */
+describe("watch later", () => {
+  const later = () => document.querySelector(".pill-later");
+  function series(...parts: Partial<Video>[]): VideoGroup {
+    return {
+      videos: parts.map((over, i) => video({
+        id: `p${parts.length - i}`, title: `The Blackwood Tapes - Part ${parts.length - i}`,
+        download_state: "none", file_path: null, ...over,
+      })),
+      stem: "The Blackwood Tapes",
+    };
+  }
+  const seriesCard = () => document.querySelector<HTMLElement>(".series-card");
+  async function openSeriesMenu() {
+    await waitFor(() => expect(seriesCard()).not.toBeNull());
+    fireEvent.contextMenu(seriesCard()!);
+    return screen.getByRole("menu");
+  }
+
+  it("comes after Play or Download and before Mark as watched", async () => {
+    renderView();
+    expect(menuLabels(await openMenu()).slice(0, 4))
+      .toEqual(["Play", "Watch later", "Mark as watched", "Open on YouTube"]);
+    cleanup();
+    videos = [video({ download_state: "none", file_path: null })];
+    renderView();
+    expect(menuLabels(await openMenu()).slice(0, 4))
+      .toEqual(["Download", "Download (custom)…", "Watch later", "Mark as watched"]);
+  });
+
+  it("saves the video, and the card wears it at once", async () => {
+    renderView();
+    await screen.findByRole("article");
+    expect(later()).toBeNull();
+    fireEvent.click(within(await openMenu(), "Watch later"));
+    expect(setWatchLater).toHaveBeenCalledWith("vid1", true);
+    expect(later()?.textContent).toBe("Later");
+    expect(menuLabels(await openMenu())).toContain("Remove from Watch later");
+  });
+
+  it("takes a saved video off, and with the filter on the card leaves", async () => {
+    videos = [video({ watch_later: true })];
+    renderView({ watchLater: true });
+    fireEvent.click(within(await openMenu(), "Remove from Watch later"));
+    expect(setWatchLater).toHaveBeenCalledWith("vid1", false);
+    await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
+  });
+
+  it("asks the backend for the marked videos when the filter is on", async () => {
+    renderView({ watchLater: true });
+    await waitFor(() => expect(listVideos).toHaveBeenCalled());
+    const calls = listVideos.mock.calls;
+    expect(calls[calls.length - 1][0].watchLater).toBe(true);
+  });
+
+  it("goes when the video is watched, and with the filter on the card goes too", async () => {
+    videos = [video({ watch_later: true, download_state: "none", file_path: null })];
+    renderView({ watchLater: true });
+    await screen.findByRole("article");
+    fireEvent.click(within(await openMenu(), "Mark as watched"));
+    expect(setWatched).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
+  });
+
+  it("drops the pill when watched with the filter off", async () => {
+    videos = [video({ watch_later: true, download_state: "none", file_path: null })];
+    renderView();
+    await screen.findByRole("article");
+    expect(later()).not.toBeNull();
+    fireEvent.click(within(await openMenu(), "Mark as watched"));
+    expect(later()).toBeNull();
+    await act(async () => {});
+  });
+
+  it("saves a series by its leader, the parts not watched yet wearing it", async () => {
+    groups = [series({}, { watched: true })];
+    renderView({ grouped: true });
+    const menu = await openSeriesMenu();
+    expect(menuLabels(menu).slice(0, 2)).toEqual(["Download 2 parts", "Watch later"]);
+    fireEvent.click(within(menu, "Watch later"));
+    expect(setSeriesWatchLater).toHaveBeenCalledWith("p2", true);
+    expect(seriesCard()!.querySelector(".pill-later")).not.toBeNull();
+    await act(async () => {});
+  });
+
+  it("takes a saved series off, and with the filter on its card leaves", async () => {
+    groups = [series({ watch_later: true }, {})];
+    renderView({ grouped: true, watchLater: true });
+    fireEvent.click(within(await openSeriesMenu(), "Remove from Watch later"));
+    expect(setSeriesWatchLater).toHaveBeenCalledWith("p2", false);
+    await waitFor(() => expect(seriesCard()).toBeNull());
+  });
+
+  it("offers nothing to save on a series watched to the end", async () => {
+    groups = [series({ watched: true }, { watched: true })];
+    renderView({ grouped: true });
+    const labels = menuLabels(await openSeriesMenu());
+    expect(labels).not.toContain("Watch later");
+    expect(labels).not.toContain("Remove from Watch later");
   });
 });

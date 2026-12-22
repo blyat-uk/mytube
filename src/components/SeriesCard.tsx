@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from "react";
 import { thumbSrc } from "../api";
 import { formatDate, formatRelative, latestPublished, seriesRuntime } from "../format";
-import { IconAutoDownload, IconSeries } from "./Icons";
+import { IconAutoDownload, IconSeries, IconWatchLater } from "./Icons";
 import type { CardMark } from "../marking";
 import type { Video, VideoGroup } from "../types";
 
@@ -50,6 +50,8 @@ export default memo(function SeriesCard({ group, onOpen, onContextMenu, mark }: 
   // Set to auto-download. Any part, as the menu reads it: the mark is what
   // queues the parts still to come, and Stop is offered wherever it is.
   const auto = group.videos.some((v) => v.series_auto_download);
+  // Saved to watch later: any part still marked, as the filter reads it.
+  const later = group.videos.some((v) => v.watch_later);
 
   // The series' runtime, not the leading part's. A part whose duration has not
   // resolved yet contributes nothing, which would silently understate the
@@ -87,6 +89,7 @@ export default memo(function SeriesCard({ group, onOpen, onContextMenu, mark }: 
         `${watched} watched, ${unwatched} unwatched` +
         (resumable ? ", in progress" : "") +
         (auto ? ", new parts download automatically" : "") +
+        (later ? ", saved to watch later" : "") +
         (hidden ? ", hidden" : "")
       }
       onClick={(e) => {
@@ -123,6 +126,12 @@ export default memo(function SeriesCard({ group, onOpen, onContextMenu, mark }: 
           <span className="pill pill-auto" title="New parts download on their own">
             <IconAutoDownload on />
             Auto
+          </span>
+        )}
+        {later && (
+          <span className="pill pill-later" title="Saved to watch later">
+            <IconWatchLater saved />
+            Later
           </span>
         )}
 

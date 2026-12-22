@@ -6,7 +6,7 @@ import {
 import type { Tile, TileAction } from "../format";
 import {
   IconBusy, IconCancel, IconDelete, IconDownload, IconExternal, IconHidden, IconPlay, IconRetry,
-  IconShow, IconWatched,
+  IconShow, IconWatched, IconWatchLater,
 } from "./Icons";
 import type { CardMark } from "../marking";
 import { useProgress, type ProgressStore } from "../progress";
@@ -172,6 +172,13 @@ export default memo(function VideoCard({
         {video.sibling_group && (
           <span className="pill pill-linked" title="Marked as part of a series by hand">
             Linked
+          </span>
+        )}
+
+        {video.watch_later && (
+          <span className="pill pill-later" title="Saved to watch later">
+            <IconWatchLater saved />
+            Later
           </span>
         )}
 

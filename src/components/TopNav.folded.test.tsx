@@ -22,7 +22,7 @@ function props(over: Partial<Props> = {}): Props {
   return {
     tab: "subscriptions", onTab: vi.fn(), channels: CHANNELS, channelPick: EVERY_CHANNEL, onChannelPick: vi.fn(),
     search: "", onSearch: vi.fn(), hideWatched: false, onHideWatched: vi.fn(),
-    downloadedOnly: false, onDownloadedOnly: vi.fn(), showHidden: false, onShowHidden: vi.fn(),
+    downloadedOnly: false, onDownloadedOnly: vi.fn(), watchLater: false, onWatchLater: vi.fn(), showHidden: false, onShowHidden: vi.fn(),
     grouped: false, onGrouped: vi.fn(), minLength: 0, onMinLength: vi.fn(), minParts: 0, onMinParts: vi.fn(),
     inProgress: false, onInProgress: vi.fn(), autoDownloading: false, onAutoDownloading: vi.fn(),
     sort: "newest", onSort: vi.fn(),

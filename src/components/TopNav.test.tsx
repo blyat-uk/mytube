@@ -26,7 +26,7 @@ const SERIES = { name: "Building a CNC Router", parts: 7, runtime: "4h 10m", unk
 
 /** Every filter starred, so each one has its control in the bar. */
 const ALL_STARRED: QuickFilter[] = [
-  "hide_watched", "downloaded_only", "show_hidden", "grouped", "in_progress",
+  "hide_watched", "downloaded_only", "watch_later", "show_hidden", "grouped", "in_progress",
   "auto_downloading", "length", "sort", "channel_ids",
 ];
 const only = (...ids: string[]) => ({ ids, except: false });
@@ -43,6 +43,8 @@ function props(over: Partial<Props> = {}): Props {
     hideWatched: false,
     onHideWatched: vi.fn(),
     downloadedOnly: false,
+    watchLater: false,
+    onWatchLater: vi.fn(),
     onDownloadedOnly: vi.fn(),
     showHidden: false,
     onShowHidden: vi.fn(),
@@ -1117,7 +1119,8 @@ describe("saved views", () => {
     id: "v1", name: "Long shows", starred: true, search: null,
     filters: {
       hide_watched: true, downloaded_only: false, show_hidden: false, grouped: true,
-      in_progress: false, auto_downloading: false, min_length: 18000, min_parts: 5,
+      in_progress: false, auto_downloading: false, watch_later: false, min_length: 18000,
+      min_parts: 5,
       sort: "length", channel_ids: [], channels_except: false,
     },
   };
